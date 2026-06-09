@@ -1,20 +1,32 @@
-# 💞 Web Matcha
+# 💞 Velora
 
-**Version 5.1 – Because love, too, can be industrialized.**
+**Version 5.1 — Because love, too, can be engineered.**
 
-Web Matcha is a full-stack dating web application built with **Next.js**, **Express.js**, **PostgreSQL**, and **Nginx**.
-It provides registration, profile matching, chat, and notification features within a secure, real-time, and scalable architecture.
+Velora is a full-stack matchmaking and real-time social interaction platform built with **Next.js**, **Express.js**, **PostgreSQL**, and **Nginx**.
+
+It provides **user registration, intelligent matching, real-time chat, and notifications** inside a secure, scalable, and production-ready architecture.
 
 ---
 
 ## ⚙️ Tech Stack
 
-| Layer              | Technology     | Purpose                             |
-| ------------------ | -------------- | ----------------------------------- |
-| Frontend           | **Next.js**    | Modern SSR/CSR frontend with React  |
-| Backend            | **Express.js** | REST API and Socket.IO handling     |
-| Database           | **PostgreSQL** | User, chat, and matching data       |
-| Proxy / Deployment | **Nginx**      | Reverse proxy, SSL, static delivery |
+| Layer              | Technology     | Purpose                                |
+| ------------------ | -------------- | -------------------------------------- |
+| Frontend           | **Next.js**    | Modern SSR/CSR React application       |
+| Backend            | **Express.js** | REST API + Socket.IO real-time layer   |
+| Database           | **PostgreSQL** | Users, chats, matches data storage     |
+| Proxy / Deployment | **Nginx**      | Reverse proxy, SSL, production routing |
+
+---
+
+## 🧱 Architecture Overview
+
+Velora is designed as a **modular full-stack system**:
+
+* Frontend communicates via centralized API layer
+* Backend follows **MVC architecture**
+* Real-time communication handled via **Socket.IO**
+* Nginx manages routing and production traffic
 
 ---
 
@@ -22,209 +34,231 @@ It provides registration, profile matching, chat, and notification features with
 
 ### Branching Model
 
-* `main` → Production-ready branch
-* `dev` → Integration branch for active work
-* Feature branches: `feature/<short-description>`
-* Fix branches: `fix/<short-description>`
-
-### Workflow Steps
-
-1. **Create a Linear issue** (with title and description).
-2. **Branch from `dev`** using the issue ID and title:
-
-   ```
-   git checkout -b feature/LIN-123-chat-system
-   ```
-3. Develop your feature following code and design standards.
-4. Push your branch and open a **Pull Request (PR)** into `dev`.
-
-   * PR title should include Linear issue ID:
-
-     ```
-     LIN-123: Implement chat system backend
-     ```
-5. In the PR description, include:
-
-   ```
-   Closes LIN-123
-   ```
-
-   → This automatically links and closes the Linear issue when merged.
-6. Once reviewed and tested, merge `dev` → `main` during release.
+* `main` → Production-ready stable release
+* `dev` → Active integration branch
+* `feature/<name>` → New features
+* `fix/<name>` → Bug fixes
 
 ---
 
-## 🧠 Commit Rules
+### Workflow Steps
+
+1. Create a Linear issue (feature or bug)
+2. Create a feature branch from `dev`:
+
+```bash
+git checkout -b feature/LIN-123-chat-system
+```
+
+3. Implement feature following project standards
+4. Push branch and open a PR into `dev`
+
+---
+
+### Pull Request Rules
+
+* PR title must include Linear ID:
+
+```
+LIN-123: Implement chat system backend
+```
+
+* Link issue in description:
+
+```
+Closes LIN-123
+```
+
+✔ Automatically closes issue when merged
+
+---
+
+## 🧠 Commit Standards
 
 Follow **Conventional Commits**:
 
 ```
-feat: add new chat endpoint
-fix: resolve message duplication bug
-refactor: optimize profile query
-docs: update setup instructions
+feat: add matchmaking algorithm
+fix: resolve socket disconnect issue
+refactor: optimize user query logic
+docs: improve API documentation
 ```
 
-* Use **clear, concise messages**.
-* Each commit should address **only one logical change**.
-* Always check code formatting and lint before committing:
+Rules:
 
-  ```
-  pnpm lint && pnpm format
-  ```
+* One logical change per commit
+* Keep messages clean and meaningful
+* Always run:
 
----
-
-## 🧩 Design & Code Patterns
-
-### Backend (Express)
-
-* Use **MVC** structure:
-
-  ```
-  server/
-  ├── models/
-  ├── controllers/
-  ├── routes/
-  └── middlewares/
-  ```
-* Keep controllers small and logic-driven.
-* Use parameterized queries or an ORM (e.g., Sequelize/Prisma).
-* Always validate inputs with middleware (e.g., `express-validator`).
-* Handle all errors with a global error handler.
-
-### Frontend (Next.js)
-
-* Keep components modular: `components/`, `pages/`, `hooks/`, `lib/`.
-* Use **server components** for data fetching when possible.
-* Centralize API calls under `/lib/api/`.
-* Keep styles consistent with Tailwind CSS design tokens.
-* Ensure mobile responsiveness by default.
+```bash
+pnpm lint && pnpm format
+```
 
 ---
 
-## 🗂️ Using Linear for Task Management
+## 🧩 Backend Architecture (Express)
+
+Structure:
+
+```
+server/
+├── models/
+├── controllers/
+├── routes/
+└── middlewares/
+```
+
+Rules:
+
+* Keep controllers lightweight
+* Use parameterized queries or Prisma/Sequelize
+* Validate inputs using middleware
+* Centralized error handler required
+
+---
+
+## 🎨 Frontend Architecture (Next.js)
+
+Structure:
+
+* `components/`
+* `pages/`
+* `hooks/`
+* `lib/`
+
+Rules:
+
+* Prefer server components when possible
+* Centralize API calls in `/lib/api`
+* Tailwind CSS for consistent UI system
+* Fully responsive by default
+
+---
+
+## 🗂️ Task Management (Linear)
 
 ### Workflow
 
-* **Backlog** → Not started
-* **Todo** → Approved to begin
-* **In Progress** → Actively developed
-* **Review** → Awaiting PR review
-* **Done** → Merged and verified
+* Backlog → Not started
+* Todo → Ready
+* In Progress → Active development
+* Review → PR under review
+* Done → Merged
 
 ### Priority Levels
 
-| Level     | Meaning                     |
-| --------- | --------------------------- |
-| 🔥 High   | Core or blocking features   |
-| ⚙️ Medium | Enhancements and UI updates |
-| 🧹 Low    | Minor fixes and maintenance |
+| Level     | Meaning                   |
+| --------- | ------------------------- |
+| 🔥 High   | Core / blocking features  |
+| ⚙️ Medium | Enhancements / UI updates |
+| 🧹 Low    | Minor fixes / cleanup     |
 
-### Creating and Linking Work
+---
 
-1. Create a Linear issue for every feature or bug.
-2. Include a **clear description and acceptance criteria**.
-3. Use the **issue ID** (e.g., `LIN-123`) in:
+### Linking Work
 
-   * **Branch name**
-   * **PR title**
-   * **Commit messages**
-4. When opening a PR, reference the issue:
+Every feature MUST:
 
-   ```
-   Closes LIN-123
-   ```
+* Have a Linear issue
+* Use issue ID in:
 
-   → This ensures automatic linking and closure on merge.
+  * Branch name
+  * PR title
+  * Commit messages
+
+Example:
+
+```
+Closes LIN-123
+```
 
 ---
 
 ## 🔐 Security Rules
 
-* Hash all passwords using **bcrypt**.
-* Use **JWT** for authentication and protect all private routes.
-* Validate all incoming API requests.
-* Never store credentials or secrets in the repo — use `.env`.
-* Enable HTTPS in production (handled by **Nginx**).
-* Sanitize all user input to prevent **SQL injection** and **XSS**.
+* Passwords hashed with **bcrypt**
+* Authentication via **JWT**
+* Protect all private routes
+* Never commit `.env` files
+* Validate all inputs (prevent SQLi + XSS)
+* HTTPS required in production (Nginx)
 
 ---
 
-## 🧰 Developer Environment Setup
+## 🧰 Setup Instructions
 
-### Install Dependencies
+### Install dependencies
 
 ```bash
 pnpm install
 ```
 
-### Environment Variables
+---
 
-Create `.env` files for both backend and frontend:
+### Environment variables
 
-```
-DATABASE_URL=postgres://user:password@localhost:5432/matcha
+```env
+DATABASE_URL=postgres://user:password@localhost:5432/velora
 JWT_SECRET=your_secret
 ```
 
-### Run Development
+---
+
+### Run development
 
 ```bash
 pnpm -C backend dev
 pnpm -C frontend dev
 ```
 
-### Commit Rules
+---
 
-Follow **Conventional Commits** and always use **pnpm** for dependency management:
+## 🚀 Production (Nginx)
 
-* Use **pnpm** for all dependency operations: `pnpm install`, `pnpm add`, `pnpm remove`
-* Only commit `pnpm-lock.yaml` files, never `package-lock.json`
-* Delete old npm lockfiles when encountered
-* Use clear, concise commit messages
-* Each commit should address only one logical change
+* `/api` → Express backend
+* `/` → Next.js build
 
-### Run with Nginx (Production)
+Ensure SSL is configured in:
 
-* Configure Nginx to reverse proxy:
-
-  * `/api` → Express backend
-  * `/` → Next.js build
-* Ensure SSL certificates are configured in `/etc/nginx/sites-enabled/`.
+```
+/etc/nginx/sites-enabled/
+```
 
 ---
 
-## 🧩 Pull Request Quality Checklist
+## 🧩 PR Checklist
 
-Before submitting a PR:
-
-* [ ] Code builds without errors
-* [ ] Follows naming and commit conventions
-* [ ] All comments and console logs removed
+* [ ] Code builds successfully
+* [ ] No console logs / debug code
+* [ ] Follows naming conventions
 * [ ] Security checks passed
-* [ ] Linked to a Linear issue
-* [ ] Tested on local environment
+* [ ] Linked to Linear issue
+* [ ] Tested locally
 
 ---
 
 ## 🤝 Contributing
 
-1. Assign yourself to a Linear issue.
-2. Create a feature branch based on that issue.
-3. Follow all naming and commit conventions.
-4. Submit a PR referencing the Linear ID.
-5. Wait for review, fix comments, then merge.
+1. Assign yourself a Linear issue
+2. Create a feature branch
+3. Follow commit + code standards
+4. Open PR to `dev`
+5. Fix review comments
+6. Merge after approval
 
 ---
 
 ## 🧾 License
 
-This project is private and intended for internal educational use.
+Private project — educational use only.
 
 ---
 
 ## 💬 Maintainers
 
-Web Matcha Core Development Team
-Built with ❤️ using **Next.js**, **Express.js**, **PostgreSQL**, and **Nginx**.
+Velora Core Team
+Built with ❤️ using **Next.js, Express.js, PostgreSQL, and Nginx**
+
+---
+
+

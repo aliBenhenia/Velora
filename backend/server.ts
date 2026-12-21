@@ -86,6 +86,5 @@ if (!isVercel) {
   server.listen(port, () => console.log(`🚀 Server + WebSocket running on port ${port}`));
 }
 
-export default server;
-// Works for loaders that read `module.exports` and for those that read its `default`.
-module.exports = Object.assign(server, { default: server });
+// `export =`, plus a `default`: works for every way a host may load this file.
+export = Object.assign(server, { default: server });

@@ -8,7 +8,6 @@ import {
     TableConstraints
 } from "./define_types.js";
 import { pool } from '../src/config/config.js';
-import format from 'pg-format';
 
 const sqlFunctions = ["CURRENT_TIMESTAMP", "NOW()"] as const;
 
@@ -92,11 +91,8 @@ class ORM {
             if (!columns) throw new Error(`Empty columns for table: ${tableName}`)
 
             const colQueryStr = ColumnsToQuery(columns, constraints)
-            const query = format(
-                'CREATE TABLE IF NOT EXISTS %I (%s)',
-                tableName,
-                colQueryStr
-            )
+            if (!/^\w+$/.test(tableName)) throw new Error(`Invalid table name: "${tableName}"`)
+            const query = `CREATE TABLE IF NOT EXISTS ${tableName} (${colQueryStr})`
 
             await this.connection?.query(query);
         } catch (error: unknown) {

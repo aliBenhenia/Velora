@@ -25,6 +25,7 @@ import { errorHandler } from './src/middlewares/errorMiddleware.js';
 import { servePhoto } from './src/utils/photoStore.js';
 import { setupWebSocket } from './src/config/websocket.js';
 import { pool } from './src/config/config.js';
+import { checkRealtime } from './src/config/realtime.js';
 import logger from './utils/logger.js';
 
 const app: express.Application = express();
@@ -48,7 +49,13 @@ app.get(['/health', '/api/health'], async (_req, res) => {
   try {
     await ensureReady();
     await pool.query('SELECT 1');
-    res.json({ status: 'ok', database: 'connected', timestamp: new Date().toISOString() });
+    const realtime = await checkRealtime();
+    res.status(realtime ? 200 : 503).json({
+      status: realtime ? 'ok' : 'degraded',
+      database: 'connected',
+      realtime: realtime ? 'connected' : 'unavailable',
+      timestamp: new Date().toISOString(),
+    });
   } catch (error) {
     console.error('Health check failed:', error);
     res.status(503).json({ status: 'error', database: 'unavailable' });

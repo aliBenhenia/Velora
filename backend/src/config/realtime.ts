@@ -46,8 +46,8 @@ let listener: pkg.Client | null = null;
 let starting: Promise<void> | null = null;
 let retry: NodeJS.Timeout | null = null;
 
-async function openListener() {
-  const client = directDatabaseUrl
+const createClient = () =>
+  directDatabaseUrl
     ? new pkg.Client({ connectionString: strictSsl(directDatabaseUrl), keepAlive: true })
     : new pkg.Client({
         user: process.env.PGUSER || process.env.POSTGRES_USER,
@@ -56,6 +56,38 @@ async function openListener() {
         password: process.env.PGPASSWORD || process.env.POSTGRES_PASSWORD,
         port: Number(process.env.PGPORT) || 5432,
       });
+
+let lastCheck: { at: number; result: Promise<boolean> } | null = null;
+
+/** Sends a test event through the same path as chat messages. At most one real check a minute. */
+export function checkRealtime(): Promise<boolean> {
+  if (!lastCheck || Date.now() - lastCheck.at > 60_000) lastCheck = { at: Date.now(), result: roundTrip() };
+  return lastCheck.result;
+}
+
+async function roundTrip(): Promise<boolean> {
+  const client = createClient();
+  client.on('error', () => undefined);
+  const channel = `velora_check_${randomUUID().replace(/-/g, '')}`;
+  try {
+    await client.connect();
+    const heard = new Promise<boolean>((resolve) => {
+      client.on('notification', () => resolve(true));
+      setTimeout(() => resolve(false), 4000);
+    });
+    await client.query(`LISTEN ${channel}`);
+    await pool.query("SELECT pg_notify($1, 'ping')", [channel]);
+    return await heard;
+  } catch (error) {
+    console.error('Realtime check failed:', error instanceof Error ? error.message : error);
+    return false;
+  } finally {
+    client.end().catch(() => undefined);
+  }
+}
+
+async function openListener() {
+  const client = createClient();
 
   const lost = () => {
     if (listener !== client) return;

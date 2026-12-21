@@ -42,6 +42,7 @@ const NotificationPopup = () => {
       <Button
         variant="outline"
         size="icon"
+        aria-label="Notifications"
         className="bg-white/10 border border-white/20 hover:bg-white/20 transition-all backdrop-blur-3xl rounded-full relative w-10 h-10"
         onClick={() => ntf.setShowPopup(!ntf.showPopup)}
       >

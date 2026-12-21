@@ -65,8 +65,8 @@ export default function HomeLayout({
     // Check for zero coordinates (often a sign of error)
     if (Math.abs(lat) < 0.0001 && Math.abs(lng) < 0.0001) return false;
 
-    // If accuracy is provided and it's too low (> 1000 meters), location might be unreliable
-    if (accuracy && accuracy > 1000) return false;
+    // Laptops without GPS are often several kilometers off, which is fine for a 100 km search.
+    if (accuracy && accuracy > 50_000) return false;
 
     return true;
   };
@@ -465,7 +465,7 @@ export default function HomeLayout({
                       <div className="w-8 h-8  flex items-center justify-center">
                         <Logo width={32} height={32} color="white" />
                       </div>
-                      <span className="text-xl font-bold text-white">Matcha</span>
+                      <span className="text-xl font-bold text-white">Velora</span>
                     </Link>
 
                     <div className="flex items-center gap-2">
@@ -599,6 +599,7 @@ export default function HomeLayout({
                             setActiveTab(tab.id);
                             router.push(`/${tab.id}`);
                           }}
+                          aria-label={tab.label}
                           className={`flex flex-col items-center gap-1 px-4 py-2 rounded-xl transition-all ${activeTab === tab.id
                               ? "bg-gradient-to-r from-purple-500 to-pink-500 text-white shadow-lg shadow-purple-500/50"
                               : "text-white/60 hover:text-white hover:bg-white/10"

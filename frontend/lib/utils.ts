@@ -6,7 +6,7 @@ export function cn(...inputs: ClassValue[]) {
 }
 
 export const getImageUrl = (photoUrl: string) => {
-  if (!photoUrl) return '/placeholder.jpg';
+  if (!photoUrl) return '/placeholder.svg';
   if (photoUrl.startsWith('http://') || photoUrl.startsWith('https://')) {
     return photoUrl;
   }

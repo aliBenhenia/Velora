@@ -21,7 +21,7 @@ interface PhotosGalleryProps {
   editable?: boolean;
 }
 
-const MAX_FILE_SIZE = 5 * 1024 * 1024; // 5MB
+const MAX_FILE_SIZE = 20 * 1024 * 1024; // photos are made smaller before they are sent
 const ALLOWED_MIME_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
 const ALLOWED_EXTENSIONS = ['.jpg', '.jpeg', '.png', '.webp', '.gif'];
 
@@ -31,7 +31,7 @@ const validateFile = (file: File): string | null => {
     return 'Invalid file format. Allowed: jpg, jpeg, png, webp, gif';
   }
   if (file.size > MAX_FILE_SIZE) {
-    return 'File too large. Maximum size is 5MB';
+    return 'File too large. Maximum size is 20MB';
   }
   return null;
 };
@@ -112,29 +112,17 @@ export default function PhotosGallery({
       ctx.drawImage(canvas, 0, 0, canvas.width, canvas.height);
 
       // Convert to blob with filters baked in
-      filteredCanvas.toBlob(async (blob) => {
-        if (!blob) {
-          setError("Failed to process image");
-          return;
-        }
+      const blob = await new Promise<Blob | null>((resolve) => filteredCanvas.toBlob(resolve, editingImage.type));
+      if (!blob) throw new Error("Failed to process image");
 
-        // Convert blob to file
-        const editedFile = new File([blob], editingImage.name, {
-          type: editingImage.type,
-          lastModified: Date.now(),
-        });
+      // The browser may have used another format than the one asked for (GIF becomes PNG).
+      const editedFile = new File([blob], `photo.${blob.type.split("/")[1]}`, { type: blob.type });
 
-        const formData = new FormData();
-        formData.append("galleryPicture", editedFile);
-
-        await api.post("/profile/add-gallery-picture", formData, {
-          headers: { "Content-Type": "multipart/form-data" },
-        });
-        
-        await fetchProfile();
-        setEditingImage(null);
-        resetEditor();
-      }, editingImage.type);
+      const formData = new FormData();
+      formData.append("galleryPicture", editedFile);
+      await api.post("/profile/add-gallery-picture", formData);
+      await fetchProfile();
+      resetEditor();
 
     } catch (err: unknown) {
       let message = "Failed to upload photo";

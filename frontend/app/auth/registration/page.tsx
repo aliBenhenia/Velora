@@ -12,9 +12,11 @@ import { motion } from 'framer-motion';
 import { User, Mail, Lock, UserPlus, ArrowRight, Heart } from 'lucide-react';
 import api from '@/lib/api';
 import Logo from '@/components/Logo';
+import { useAuthFeatures } from '@/lib/use-auth-features';
 
 export default function RegisterPage() {
   const router = useRouter();
+  const features = useAuthFeatures()
   const [formData, setFormData] = useState({
     firstName: '',
     lastName: '',
@@ -31,7 +33,7 @@ export default function RegisterPage() {
     setLoading(true);
 
     try {
-      const response = await api.post(
+      await api.post(
         '/auth/register',
         JSON.stringify(formData)
       );
@@ -79,7 +81,7 @@ export default function RegisterPage() {
             <div className="size-[]  flex items-center justify-center">
               <Logo width={100} height={100} color="white" />
             </div>
-            <span className="text-2xl font-bold text-white">Matcha</span>
+            <span className="text-2xl font-bold text-white">Velora</span>
           </motion.div>
 
           <motion.div
@@ -88,7 +90,7 @@ export default function RegisterPage() {
             transition={{ duration: 0.5, delay: 0.3 }}
             className="text-center"
           >
-            <h2 className="text-3xl font-bold text-white mb-3">Join Matcha</h2>
+            <h2 className="text-3xl font-bold text-white mb-3">Join Velora</h2>
             <p className="text-purple-200 text-lg">
               Create your account and start connecting
             </p>
@@ -244,7 +246,7 @@ export default function RegisterPage() {
                   htmlFor="newPassword"
                   className="text-white text-base font-medium"
                 >
-                  newPassword
+                  Password
                 </Label>
                 <div className="relative">
                   <Lock className="absolute left-4 top-1/2 transform -translate-y-1/2 text-purple-400 w-5 h-5" />
@@ -252,7 +254,7 @@ export default function RegisterPage() {
                     id="newPassword"
                     name="newPassword"
                     type="password"
-                    placeholder="enter your newPassword"
+                    placeholder="8+ characters, Aa, 1 and a symbol"
                     value={formData.newPassword}
                     onChange={handleChange}
                     required
@@ -302,6 +304,8 @@ export default function RegisterPage() {
               </motion.div>
             </form>
 
+            {features.google && (
+              <>
             {/* Divider */}
             <div className="flex items-center my-6">
               <div className="flex-grow border-t border-white/20"></div>
@@ -318,7 +322,7 @@ export default function RegisterPage() {
                 animate={{ opacity: 1, y: 0 }}
                 transition={{ duration: 0.4, delay: 0.6 }}
                 className="flex items-center justify-center w-full py-3 px-4 bg-white/10 hover:bg-white/20 rounded-2xl text-white transition-colors border border-white/20"
-                onClick={() => {window.location.href = `${process.env.NEXT_PUBLIC_BASE_URL || "http://localhost:5000"}/api/oauth/google`}}
+                onClick={() => {window.location.href = `${process.env.NEXT_PUBLIC_BASE_URL ?? ''}/api/oauth/google`}}
               >
                 <svg className="w-5 h-5 mr-2" viewBox="0 0 24 24">
                   <path
@@ -356,6 +360,8 @@ export default function RegisterPage() {
                 Facebook
               </motion.button> */}
             </div>
+              </>
+            )}
 
             {/* Login Link */}
             <motion.p

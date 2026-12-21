@@ -19,7 +19,7 @@ interface ProfilePictureUploaderProps {
   editable?: boolean;
 }
 
-const MAX_FILE_SIZE = 5 * 1024 * 1024; // 5MB
+const MAX_FILE_SIZE = 20 * 1024 * 1024; // photos are made smaller before they are sent
 const ALLOWED_MIME_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
 const ALLOWED_EXTENSIONS = ['.jpg', '.jpeg', '.png', '.webp', '.gif'];
 
@@ -29,7 +29,7 @@ const validateFile = (file: File): string | null => {
     return 'Invalid file format. Allowed: jpg, jpeg, png, webp, gif';
   }
   if (file.size > MAX_FILE_SIZE) {
-    return 'File too large. Maximum size is 5MB';
+    return 'File too large. Maximum size is 20MB';
   }
   return null;
 };

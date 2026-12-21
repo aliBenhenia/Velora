@@ -7,7 +7,7 @@ import api from "@/lib/api";
 import { useRouter } from "next/navigation";
 import Image from "next/image";
 
-const BACKEND_URL = process.env.NEXT_PUBLIC_BASE_URL || "http://localhost:5000";
+const BACKEND_URL = process.env.NEXT_PUBLIC_BASE_URL ?? '';
 interface Viewer {
   id: number;
   username: string;

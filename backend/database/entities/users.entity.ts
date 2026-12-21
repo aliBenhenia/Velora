@@ -15,7 +15,12 @@ export class User extends Model<User> {
     is_verified: { type: "BOOLEAN", default: false },
     verification_token: { type: "VARCHAR(255)" },
     completed_profile: { type: "BOOLEAN", default: false },
+    // true once the owner clicked a link we emailed, or signed in with Google
+    email_confirmed: { type: "BOOLEAN", default: false },
+    // sample account that ships with the app, always labelled as a demo
+    is_demo: { type: "BOOLEAN", default: false },
     reset_token: { type: "VARCHAR(255)" },
+    reset_token_expires: { type: "TIMESTAMP" },
     pending_email: { type: "VARCHAR(255)" },
     pending_email_token: { type: "VARCHAR(255)" },
     created_at: { type: "TIMESTAMP", default: "CURRENT_TIMESTAMP" },

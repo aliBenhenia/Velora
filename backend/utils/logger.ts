@@ -10,8 +10,13 @@ const logger = createLogger({
   ),
   transports: [
     new transports.Console(),
-    new transports.File({ filename: "logs/error.log", level: "error" }),
-    new transports.File({ filename: "logs/combined.log" }),
+    // Serverless hosts have a read-only disk and collect the console output instead.
+    ...(process.env.VERCEL
+      ? []
+      : [
+          new transports.File({ filename: "logs/error.log", level: "error" }),
+          new transports.File({ filename: "logs/combined.log" }),
+        ]),
   ],
 });
 

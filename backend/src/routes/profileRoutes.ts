@@ -1,5 +1,3 @@
-import fs from 'fs';
-import path from 'path';
 import express from 'express';
 // @ts-ignore
 import multer from 'multer';
@@ -7,7 +5,6 @@ import JWT from '../middlewares/authMiddleware.js';
 import { 
   completeProfile, 
   getProfile, 
-  logoutController,
   updateProfile,
   updateProfilePicture,
   deleteProfilePicture,
@@ -29,15 +26,6 @@ export const profileRoute = express.Router();
  * Ensures the uploads directory exists on application startup
  * Creates directory recursively if it doesn't exist
  */
-const uploadsDir = path.join(process.cwd(), 'uploads');
-if (!fs.existsSync(uploadsDir)) {
-  fs.mkdirSync(uploadsDir, { recursive: true });
-}
-
-/**
- * Configure Multer storage for file uploads
- * Sets destination directory and generates unique filenames
- */
 const ALLOWED_MIME_TYPES = [
   'image/jpeg',
   'image/png',
@@ -45,10 +33,8 @@ const ALLOWED_MIME_TYPES = [
   'image/gif'
 ];
 
-const storage = multer.diskStorage({
-  destination: (req: any, file: any, cb: any) => cb(null, uploadsDir),
-  filename: (req: any, file: any, cb: any) => cb(null, Date.now() + '-' + file.originalname),
-});
+// Kept in memory only for the request, then stored in the database (see utils/photoStore.ts).
+const storage = multer.memoryStorage();
 
 const fileFilter = (req: any, file: any, cb: any) => {
   const ext = file.originalname.toLowerCase().split('.').pop();
@@ -64,7 +50,7 @@ const fileFilter = (req: any, file: any, cb: any) => {
 const upload = multer({ 
   storage, 
   fileFilter, 
-  limits: { fileSize: 5 * 1024 * 1024 } 
+  limits: { fileSize: 5 * 1024 * 1024, files: 5 } 
 });
 
 const handleMulterError = (err: any, req: any, res: any, next: any) => {
@@ -119,8 +105,6 @@ profileRoute.get('/user/:username', JWT.verifyAndDecodeToken, getProfileUser);
 profileRoute.put(
   '/update',
   JWT.verifyAndDecodeToken,
-  upload.any(),
-  handleMulterError,
   updateProfile
 );
 
@@ -235,7 +219,6 @@ profileRoute.put('/update-location', JWT.verifyAndDecodeToken, updateLocation);
  * @route POST /profile/logout
  * @access Protected (JWT authentication required)
  */
-profileRoute.post('/logout', JWT.verifyAndDecodeToken, logoutController);
 
 
 profileRoute.get('/views', JWT.verifyAndDecodeToken, getWhoViewedYou);

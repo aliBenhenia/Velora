@@ -52,48 +52,23 @@ export class ChatService {
     const key = this.getCacheKey('users');
     return this.cachedRequest(key, async () => {
       const response = await api.get('/chat/users');
-      return response.data;
+      // Ids are numbers in the API and strings everywhere on the page (URL, sockets).
+      return {
+        currentUserId: String(response.data.currentUserId),
+        users: response.data.users.map((user: User) => ({ ...user, id: String(user.id) })),
+      };
     });
   }
 
   async getMessages(userId: string, cursor?: string, limit = 20): Promise<MessagesResponse> {
-    const params = cursor ? { cursor, limit } : { limit };
-    const key = this.getCacheKey(`messages:${userId}`, params);
-
-    return this.cachedRequest(key, async () => {
-      try {
-        const response = await api.get(`/chat/${userId}`, { params });
-        return response.data;
-      } catch (error: unknown) {
-        if (error instanceof AxiosError && error.response?.status === 404) {
-          // User not found or conversation doesn't exist
-          return {
-            messages: [],
-            currentUserId: '',
-            realTime: {
-              senderOnline: false,
-              receiverOnline: false,
-              supportsWebSocket: false
-            },
-            pagination: {
-              hasMore: false,
-              totalMessages: 0
-            }
-          };
-        }
-        throw error;
-      }
-    });
+    // Never cached: an old copy would hide messages that arrived in the meantime.
+    const response = await api.get(`/chat/${userId}`, { params: cursor ? { cursor, limit } : { limit } });
+    return response.data;
   }
 
   async sendMessage(userId: string, content: string): Promise<any> {
     try {
       const response = await api.post(`/chat/${userId}`, { content });
-
-      // Invalidate cache for this conversation
-      const cacheKeys = Array.from(this.requestCache.keys())
-        .filter(key => key.startsWith(`messages:${userId}`));
-      cacheKeys.forEach(key => this.requestCache.delete(key));
 
       return response.data;
     } catch (error: unknown) {
@@ -116,17 +91,10 @@ export class ChatService {
   clearCache(): void {
     this.requestCache.clear();
   }
-
-  clearConversationCache(userId: string): void {
-    const cacheKeys = Array.from(this.requestCache.keys())
-      .filter(key => key.startsWith(`messages:${userId}`));
-    cacheKeys.forEach(key => this.requestCache.delete(key));
-  }
 }
 
 export class NotificationService {
   private static instance: NotificationService;
-  private audio: HTMLAudioElement | null = null;
   private permission: NotificationPermission = 'default';
   private isInitialized = false;
 
@@ -141,13 +109,6 @@ export class NotificationService {
     if (this.isInitialized || typeof window === 'undefined') return;
 
     try {
-      this.audio = new Audio('/sounds/message-notification.mp3');
-      this.audio.volume = 0.3;
-      this.audio.addEventListener('error', () => {
-        console.warn('Notification sound file not found, continuing without audio');
-        this.audio = null;
-      });
-
       if ('Notification' in window) {
         this.permission = Notification.permission;
         if (this.permission === 'default') {
@@ -173,20 +134,10 @@ export class NotificationService {
   }
 
   playSound(soundEnabled: boolean) {
-    if (!soundEnabled || !this.audio || this.permission === 'denied') return;
-
-    try {
-      this.audio.currentTime = 0;
-      this.audio.play().catch((error) => {
-        console.warn('Could not play notification sound:', error);
-        this.playFallbackSound(soundEnabled);
-      });
-    } catch (error) {
-      this.playFallbackSound(soundEnabled);
-    }
+    this.beep(soundEnabled);
   }
 
-  private playFallbackSound(soundEnabled: boolean) {
+  private beep(soundEnabled: boolean) {
     if (!soundEnabled || typeof window === 'undefined') return;
 
     try {
@@ -233,10 +184,6 @@ export class NotificationService {
   }
 
   cleanup() {
-    if (this.audio) {
-      this.audio.pause();
-      this.audio = null;
-    }
     this.isInitialized = false;
   }
 }

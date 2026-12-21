@@ -10,7 +10,7 @@ import React, {
     useRef,
     ReactNode,
 } from "react";
-import { useRouter, useSearchParams } from "next/navigation";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useWebSocket } from "./WebSocketContext";
 import { ChatState, Message, User, ConversationCache } from "@/types/chat.types";
 import { chatService, notificationService } from "@/services/chat.services";
@@ -20,6 +20,7 @@ import {
     TypingStopMessage,
 } from "@/types/websocket.types";
 import { toast } from "sonner";
+import { errorMessage } from "@/lib/api";
 
 // ==== Context Types ====
 
@@ -45,7 +46,7 @@ interface ChatContextType {
     getUnreadCount: (userId: string) => number;
     getLastMessage: (userId: string) => { content: string; timestamp: string; senderId: string } | null;
     clearUnreadCount: (userId: string) => void;
-    fetchUsers: () => Promise<void>;
+    fetchUsers: (silent?: boolean) => Promise<void>;
 
     // Refs (for components that need direct access)
     refs: {
@@ -82,6 +83,24 @@ const initialState: ChatState = {
     totalUnread: 0,
 };
 
+/**
+ * Adds a message once. The same one can arrive twice: from the request that sent it and from the
+ * live connection. A message still being sent is replaced by its saved version.
+ */
+const mergeMessage = (list: Message[], incoming: Message, tempId?: string): Message[] => {
+    const known = list.some((m) => m.id === incoming.id);
+    const pending = tempId
+        ? list.findIndex((m) => m.id === tempId)
+        : list.findIndex((m) => m.isSending && m.senderId === incoming.senderId && m.content === incoming.content);
+    if (known) return pending >= 0 ? list.filter((_, index) => index !== pending) : list;
+    if (pending >= 0) return list.map((m, index) => (index === pending ? incoming : m));
+    return [...list, incoming];
+};
+
+const TYPING_REPEAT_MS = 2000;
+const TYPING_IDLE_MS = 3000;
+const TYPING_EXPIRES_MS = 6000;
+
 // ==== Context ====
 
 const ChatContext = createContext<ChatContextType | undefined>(undefined);
@@ -95,6 +114,7 @@ interface ChatProviderProps {
 export const ChatProvider: React.FC<ChatProviderProps> = ({ children }) => {
     const router = useRouter();
     const searchParams = useSearchParams();
+    const pathname = usePathname();
     const { send, registerHandler, connectionStatus, isConnected } = useWebSocket();
 
     const [state, setState] = useState<ChatState>(initialState);
@@ -124,8 +144,13 @@ export const ChatProvider: React.FC<ChatProviderProps> = ({ children }) => {
     // Conversation cache for instant switching
     const conversationCache = useRef<ConversationCache>({});
     const initializationRef = useRef({ initialized: false });
-    const messageQueueRef = useRef<Message[]>([]);
-    const processingQueueRef = useRef(false);
+    // A conversation only counts as open while the chat page is on screen.
+    const chatOpenRef = useRef(false);
+    useEffect(() => {
+        chatOpenRef.current = pathname === "/chat";
+    }, [pathname]);
+    const typingTimers = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+    const typingSent = useRef<{ at: number; idle: ReturnType<typeof setTimeout> | null }>({ at: 0, idle: null });
 
     // Update connection status from WebSocket context
     useEffect(() => {
@@ -149,174 +174,93 @@ export const ChatProvider: React.FC<ChatProviderProps> = ({ children }) => {
         state.soundEnabled,
     ]);
 
-    // Process message queue to prevent duplicates
-    const processMessageQueue = useCallback(() => {
-        if (processingQueueRef.current || messageQueueRef.current.length === 0) return;
+    // ==== WebSocket Handlers ====
 
-        processingQueueRef.current = true;
-        const messagesToProcess = [...messageQueueRef.current];
-        messageQueueRef.current = [];
-
+    const clearTyping = useCallback((userId: string) => {
+        clearTimeout(typingTimers.current.get(userId));
+        typingTimers.current.delete(userId);
         setState((prev) => {
-            const existingIds = new Set(prev.messages.map((m) => m.databaseId || m.id));
-            const newMessages: Message[] = [];
-
-            for (const message of messagesToProcess) {
-                const isDuplicate =
-                    existingIds.has(message.databaseId || message.id) ||
-                    prev.messages.some(
-                        (m) =>
-                            m.content === message.content &&
-                            m.senderId === message.senderId &&
-                            Math.abs(
-                                new Date(m.timestamp).getTime() - new Date(message.timestamp).getTime()
-                            ) < 1000
-                    );
-
-                if (!isDuplicate) {
-                    newMessages.push(message);
-                    existingIds.add(message.databaseId || message.id);
-                }
-            }
-
-            if (newMessages.length === 0) {
-                processingQueueRef.current = false;
-                return prev;
-            }
-
-            processingQueueRef.current = false;
-            return {
-                ...prev,
-                messages: [...prev.messages, ...newMessages],
-            };
+            if (!prev.typingUsers.has(userId)) return prev;
+            const typingUsers = new Set(prev.typingUsers);
+            typingUsers.delete(userId);
+            return { ...prev, typingUsers };
         });
     }, []);
 
-    // ==== WebSocket Handlers ====
-
-    // Handle incoming chat messages
+    // Handle incoming chat messages, our own from another tab included
     const handleChatMessage = useCallback(
         (data: ChatMessage) => {
-            const messageData = (data as any).data?.data || (data as any).data || data;
+            const event = data as unknown as { messageId: string; senderId: string; receiverId: string; content: string; timestamp: string };
+            if (!event.senderId || !event.content) return;
 
-            if (!messageData.senderId || !messageData.content) return;
+            const { currentUserId, selectedUserId, users, soundEnabled } = currentStateRef.current;
+            const mine = event.senderId === currentUserId;
+            const otherId = mine ? event.receiverId : event.senderId;
+            const onScreen = chatOpenRef.current && document.visibilityState === "visible" && selectedUserId === otherId;
 
-            const { currentUserId, selectedUserId } = currentStateRef.current;
-            const senderId = messageData.senderId.toString();
-            const receiverId = (messageData.receiverId || "").toString();
+            const message: Message = {
+                id: String(event.messageId),
+                senderId: event.senderId,
+                receiverId: event.receiverId,
+                content: event.content,
+                timestamp: event.timestamp,
+                read: false,
+            };
 
-            const conversationUserId = senderId === currentUserId ? receiverId : senderId;
-
-            const isRelevant =
-                selectedUserId &&
-                (Number(senderId) === Number(selectedUserId) ||
-                    Number(messageData.receiverId) === Number(selectedUserId));
-
-            // Update conversation meta
             setState((prev) => {
-                const newConversationMeta = { ...prev.conversationMeta };
-
-                if (!newConversationMeta[conversationUserId]) {
-                    newConversationMeta[conversationUserId] = { unreadCount: 0, lastMessage: null };
-                }
-
-                newConversationMeta[conversationUserId].lastMessage = {
-                    content: messageData.content,
-                    timestamp: messageData.timestamp || new Date().toISOString(),
-                    senderId: senderId,
-                };
-
-                let newTotalUnread = prev.totalUnread;
-                if (senderId !== currentUserId && conversationUserId !== selectedUserId) {
-                    newConversationMeta[conversationUserId].unreadCount += 1;
-                    newTotalUnread += 1;
-                }
-
+                const meta = prev.conversationMeta[otherId] ?? { unreadCount: 0, lastMessage: null };
+                const unread = !mine && !onScreen ? 1 : 0;
+                const isOpen = prev.selectedUserId === otherId;
                 return {
                     ...prev,
-                    conversationMeta: newConversationMeta,
-                    totalUnread: newTotalUnread,
+                    messages: isOpen ? mergeMessage(prev.messages, message) : prev.messages,
+                    totalMessages:
+                        isOpen && !prev.messages.some((m) => m.id === message.id) ? prev.totalMessages + 1 : prev.totalMessages,
+                    conversationMeta: {
+                        ...prev.conversationMeta,
+                        [otherId]: {
+                            unreadCount: meta.unreadCount + unread,
+                            lastMessage: { content: message.content, timestamp: message.timestamp, senderId: message.senderId },
+                        },
+                    },
+                    totalUnread: prev.totalUnread + unread,
                 };
             });
 
-            if (isRelevant) {
-                const newMessage: Message = {
-                    id: messageData.messageId || `msg_${Date.now()}`,
-                    senderId: senderId,
-                    receiverId: receiverId,
-                    content: messageData.content,
-                    timestamp: messageData.timestamp || new Date().toISOString(),
-                    read: messageData.read || false,
-                    databaseId: messageData.databaseId,
-                };
+            if (mine) return;
+            clearTyping(otherId);
 
-                messageQueueRef.current.push(newMessage);
-                processMessageQueue();
-
-                if (senderId !== currentUserId) {
-                    const { soundEnabled, users } = currentStateRef.current;
-                    notificationService.playSound(soundEnabled);
-
-                    const sender = users.find((u) => u.id === senderId);
-                    const senderName = sender?.username || "Someone";
-                    
-                    // Show browser notification
-                    notificationService.showBrowserNotification(
-                        "New Message",
-                        `${senderName}: ${messageData.content}`
-                    );
-
-                    // Show toast notification with nice styling
-                    toast.success(`New message from ${senderName}`, {
-                        description: messageData.content.substring(0, 100) + (messageData.content.length > 100 ? "..." : ""),
-                        duration: 4000,
-                    });
-                }
-            } else if (senderId !== currentUserId) {
-                const { soundEnabled, users } = currentStateRef.current;
-                notificationService.playSound(soundEnabled);
-
-                const sender = users.find((u) => u.id === senderId);
-                const senderName = sender?.username || "Someone";
-                
-                // Show browser notification
-                notificationService.showBrowserNotification(
-                    "New Message",
-                    `${senderName}: ${messageData.content}`
-                );
-
-                // Show toast notification with nice styling
-                toast.success(`New message from ${senderName}`, {
-                    description: messageData.content.substring(0, 100) + (messageData.content.length > 100 ? "..." : ""),
-                    duration: 4000,
-                });
+            if (onScreen) {
+                void chatService.markAsRead(otherId);
+                return;
             }
+            notificationService.playSound(soundEnabled);
+            const senderName = users.find((u) => u.id === otherId)?.username || "Someone";
+            const preview = message.content.length > 100 ? `${message.content.slice(0, 100)}...` : message.content;
+            notificationService.showBrowserNotification("New Message", `${senderName}: ${preview}`);
+            toast.success(`New message from ${senderName}`, { description: preview, duration: 4000 });
         },
-        [processMessageQueue]
+        [clearTyping]
     );
 
-    // Handle typing start
     const handleTypingStart = useCallback((data: TypingStartMessage) => {
-        const senderId = data.senderId;
-        if (senderId && senderId !== currentStateRef.current.currentUserId) {
-            setState((prev) => {
-                const newTypingUsers = new Set(prev.typingUsers);
-                newTypingUsers.add(senderId);
-                return { ...prev, typingUsers: newTypingUsers };
-            });
-        }
-    }, []);
+        const { senderId } = data;
+        clearTimeout(typingTimers.current.get(senderId));
+        // The "stopped" event can get lost, for example when the other person closes the page.
+        typingTimers.current.set(senderId, setTimeout(() => clearTyping(senderId), TYPING_EXPIRES_MS));
+        setState((prev) => ({ ...prev, typingUsers: new Set(prev.typingUsers).add(senderId) }));
+    }, [clearTyping]);
 
-    // Handle typing stop
-    const handleTypingStop = useCallback((data: TypingStopMessage) => {
-        const senderId = data.senderId;
-        if (senderId) {
-            setState((prev) => {
-                const newTypingUsers = new Set(prev.typingUsers);
-                newTypingUsers.delete(senderId);
-                return { ...prev, typingUsers: newTypingUsers };
-            });
-        }
+    const handleTypingStop = useCallback((data: TypingStopMessage) => clearTyping(data.senderId), [clearTyping]);
+
+    const handleMessagesRead = useCallback((data: { readerId: string }) => {
+        setState((prev) => {
+            if (prev.selectedUserId !== data.readerId) return prev;
+            return {
+                ...prev,
+                messages: prev.messages.map((m) => (m.receiverId === data.readerId && !m.read ? { ...m, read: true } : m)),
+            };
+        });
     }, []);
 
     // Register WebSocket handlers
@@ -325,12 +269,15 @@ export const ChatProvider: React.FC<ChatProviderProps> = ({ children }) => {
         const unsubscribeTypingStart = registerHandler("typing_start", handleTypingStart);
         const unsubscribeTypingStop = registerHandler("typing_stop", handleTypingStop);
 
+        const unsubscribeRead = registerHandler("messages_read", handleMessagesRead);
+
         return () => {
+            unsubscribeRead();
             unsubscribeChatMessage();
             unsubscribeTypingStart();
             unsubscribeTypingStop();
         };
-    }, [registerHandler, handleChatMessage, handleTypingStart, handleTypingStop]);
+    }, [registerHandler, handleChatMessage, handleTypingStart, handleTypingStop, handleMessagesRead]);
 
     // ==== Data Fetching ====
 
@@ -369,9 +316,9 @@ export const ChatProvider: React.FC<ChatProviderProps> = ({ children }) => {
         }
     }, []);
 
-    const fetchUsers = useCallback(async () => {
+    const fetchUsers = useCallback(async (silent = false) => {
         try {
-            setState((prev) => ({ ...prev, loading: true, error: null }));
+            if (!silent) setState((prev) => ({ ...prev, loading: true, error: null }));
             const response = await chatService.getUsers();
 
             const conversationMeta: Record<string, any> = {};
@@ -402,18 +349,18 @@ export const ChatProvider: React.FC<ChatProviderProps> = ({ children }) => {
                 error: "Failed to load users. Please try again.",
             }));
         } finally {
-            setState((prev) => ({ ...prev, loading: false }));
+            if (!silent) setState((prev) => ({ ...prev, loading: false }));
         }
     }, []);
 
     const fetchMessages = useCallback(
-        async (userId: string, cursor: string | null = null, isLoadMore = false) => {
-            if (!userId || !state.currentUserId) return;
+        async (userId: string, cursor: string | null = null, isLoadMore = false, silent = false) => {
+            if (!userId) return;
 
             try {
                 if (isLoadMore) {
                     setState((prev) => ({ ...prev, loadingMore: true, error: null }));
-                } else {
+                } else if (!silent) {
                     setState((prev) => ({ ...prev, loading: true, error: null }));
                 }
 
@@ -442,8 +389,15 @@ export const ChatProvider: React.FC<ChatProviderProps> = ({ children }) => {
                     (a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime()
                 );
 
+                // The person may have opened another conversation while this one was loading.
+                if (currentStateRef.current.selectedUserId && currentStateRef.current.selectedUserId !== userId) return;
+
                 setState((prev) => {
-                    const newMessages = isLoadMore ? [...deduplicated, ...prev.messages] : deduplicated;
+                    const shown = new Set(deduplicated.map((m) => m.id));
+                    const pending = prev.messages.filter((m) => m.isSending);
+                    const newMessages = isLoadMore
+                        ? [...deduplicated, ...prev.messages.filter((m) => !shown.has(m.id))]
+                        : [...deduplicated, ...(silent ? pending : [])];
 
                     conversationCache.current[userId] = {
                         messages: newMessages,
@@ -454,9 +408,7 @@ export const ChatProvider: React.FC<ChatProviderProps> = ({ children }) => {
                     const lastMsg = newMessages[newMessages.length - 1];
                     const newConversationMeta = { ...prev.conversationMeta };
 
-                    if (!newConversationMeta[userId]) {
-                        newConversationMeta[userId] = { unreadCount: 0, lastMessage: null };
-                    }
+                    newConversationMeta[userId] = { ...(newConversationMeta[userId] ?? { unreadCount: 0, lastMessage: null }) };
 
                     if (lastMsg) {
                         newConversationMeta[userId].lastMessage = {
@@ -487,7 +439,7 @@ export const ChatProvider: React.FC<ChatProviderProps> = ({ children }) => {
                         const prevUnread = newConversationMeta[userId]?.unreadCount || 0;
 
                         if (newConversationMeta[userId]) {
-                            newConversationMeta[userId].unreadCount = 0;
+                            newConversationMeta[userId] = { ...newConversationMeta[userId], unreadCount: 0 };
                         }
 
                         return {
@@ -507,14 +459,44 @@ export const ChatProvider: React.FC<ChatProviderProps> = ({ children }) => {
                 }));
             }
         },
-        [state.currentUserId]
+        []
     );
+
+    // After a dropped connection, load what was missed in the meantime.
+    const wasConnected = useRef(false);
+    const resync = useCallback(() => {
+        chatService.clearCache();
+        void fetchUsers(true);
+        const { selectedUserId } = currentStateRef.current;
+        if (selectedUserId && chatOpenRef.current) void fetchMessages(selectedUserId, null, false, true);
+    }, [fetchUsers, fetchMessages]);
+
+    useEffect(() => registerHandler("sync", resync), [registerHandler, resync]);
+    useEffect(() => {
+        if (!isConnected) return;
+        if (wasConnected.current) resync();
+        wasConnected.current = true;
+    }, [isConnected, resync]);
+
+    // Coming back to the chat page or tab: show the open conversation as it is now, and mark it read.
+    useEffect(() => {
+        const refresh = () => {
+            const { selectedUserId } = currentStateRef.current;
+            if (document.visibilityState === "visible" && chatOpenRef.current && selectedUserId)
+                void fetchMessages(selectedUserId, null, false, true);
+        };
+        if (pathname === "/chat") refresh();
+        document.addEventListener("visibilitychange", refresh);
+        return () => document.removeEventListener("visibilitychange", refresh);
+    }, [pathname, fetchMessages]);
 
     // ==== Actions ====
 
     const selectUser = useCallback(
-        async (userId: string) => {
+        async (rawUserId: string) => {
+            const userId = String(rawUserId);
             if (userId === state.selectedUserId) return;
+            currentStateRef.current.selectedUserId = userId;
 
             const cached = conversationCache.current[userId];
             const cachedMessages = cached?.messages || [];
@@ -533,6 +515,7 @@ export const ChatProvider: React.FC<ChatProviderProps> = ({ children }) => {
 
             const params = new URLSearchParams(searchParams ? searchParams.toString() : "");
             params.set("user", userId);
+            params.delete("id");
             router.replace(`?${params.toString()}`, { scroll: false });
 
             if (state.isMobile) {
@@ -544,15 +527,18 @@ export const ChatProvider: React.FC<ChatProviderProps> = ({ children }) => {
         [state.selectedUserId, state.isMobile, router, searchParams, fetchMessages]
     );
 
+    const handleTypingRef = useRef<(isTyping: boolean) => void>(() => undefined);
+
+    const sendQueue = useRef<Promise<unknown>>(Promise.resolve());
     const sendMessage = useCallback(async () => {
         const messageContent = state.newMessage.trim();
-        if (!messageContent || !state.selectedUserId || state.sending || !state.currentUserId) {
+        if (!messageContent || !state.selectedUserId || !state.currentUserId) {
             return;
         }
 
         const targetUserId = state.selectedUserId;
 
-        const tempId = `temp_${Date.now()}`;
+        const tempId = `temp_${Date.now()}_${Math.random().toString(36).slice(2)}`;
         const tempMessage: Message = {
             id: tempId,
             senderId: state.currentUserId,
@@ -567,17 +553,11 @@ export const ChatProvider: React.FC<ChatProviderProps> = ({ children }) => {
             ...prev,
             messages: [...prev.messages, tempMessage],
             newMessage: "",
-            sending: true,
             error: null,
         }));
 
         // Send typing stop via centralized WebSocket
-        if (isConnected && state.selectedUserId) {
-            send({
-                type: "typing_stop",
-                receiverId: state.selectedUserId,
-            });
-        }
+        handleTypingRef.current(false);
 
         if (textareaRef.current) {
             textareaRef.current.style.height = "auto";
@@ -585,22 +565,35 @@ export const ChatProvider: React.FC<ChatProviderProps> = ({ children }) => {
         }
 
         try {
-            await chatService.sendMessage(state.selectedUserId, messageContent);
+            // Several quick messages go out one after the other, so they keep their order.
+            const sent = sendQueue.current
+                .catch(() => undefined)
+                .then(() => chatService.sendMessage(targetUserId, messageContent));
+            sendQueue.current = sent;
+            const saved = await sent;
 
             setState((prev) => ({
                 ...prev,
-                messages: prev.messages.map((msg) =>
-                    msg.id === tempId ? { ...msg, isSending: false } : msg
-                ),
-                sending: false,
+                messages:
+                    prev.selectedUserId === targetUserId
+                        ? mergeMessage(
+                              prev.messages,
+                              {
+                                  ...tempMessage,
+                                  id: String(saved.id),
+                                  timestamp: saved.timestamp,
+                                  isSending: false,
+                              },
+                              tempId
+                          )
+                        : prev.messages,
             }));
         } catch (err: any) {
             console.error("❌ Failed to send message:", err);
 
             setState(prev => ({
                 ...prev,
-                messages: prev.messages.filter(m => m.id !== tempId),
-                sending: false
+                messages: prev.messages.filter(m => m.id !== tempId)
             }));
 
             if (err.response?.status === 403) {
@@ -608,7 +601,7 @@ export const ChatProvider: React.FC<ChatProviderProps> = ({ children }) => {
                     removeFromMatches(targetUserId);
                     toast.error("You are no longer matched with this user.");
                 } else {
-                    toast.error("You are blocking or blocked by this user......");
+                    toast.error("You are blocking or blocked by this user.");
                     setState(prev => {
                         const updatedUsers = prev.users.map(u => 
                             u.id === targetUserId 
@@ -622,17 +615,15 @@ export const ChatProvider: React.FC<ChatProviderProps> = ({ children }) => {
                     });
                 }
             } else {
-                setState(prev => ({
-                    ...prev,
-                    error: err instanceof Error ? err.message : "Failed to send message. Please try again."
-                }));
+                toast.error(errorMessage(err, "Failed to send message. Please try again."));
             }
 
             setTimeout(() => {
-                setState((prev) => ({ ...prev, newMessage: messageContent }));
+                // Give the text back, unless something new has been typed.
+                setState((prev) => (prev.newMessage ? prev : { ...prev, newMessage: messageContent }));
             }, 100);
         }
-    }, [state.newMessage, state.selectedUserId, state.sending, state.currentUserId, isConnected, send]);
+    }, [state.newMessage, state.selectedUserId, state.currentUserId]);
 
     const loadMoreMessages = useCallback(async () => {
         if (state.nextCursor && !state.loadingMore && state.hasMoreMessages && state.selectedUserId) {
@@ -642,15 +633,31 @@ export const ChatProvider: React.FC<ChatProviderProps> = ({ children }) => {
 
     const handleTyping = useCallback(
         (isTyping: boolean) => {
-            if (!isConnected || !state.selectedUserId) return;
+            const receiverId = state.selectedUserId;
+            const sent = typingSent.current;
+            if (sent.idle) clearTimeout(sent.idle);
+            sent.idle = null;
+            if (!isConnected || !receiverId) return;
 
-            send({
-                type: isTyping ? "typing_start" : "typing_stop",
-                receiverId: state.selectedUserId,
-            });
+            const stop = () => {
+                if (sent.at) send({ type: "typing_stop", receiverId });
+                sent.at = 0;
+            };
+            if (!isTyping) return stop();
+
+            // One event every two seconds is enough, not one per key.
+            if (Date.now() - sent.at > TYPING_REPEAT_MS) {
+                send({ type: "typing_start", receiverId });
+                sent.at = Date.now();
+            }
+            sent.idle = setTimeout(stop, TYPING_IDLE_MS);
         },
         [isConnected, state.selectedUserId, send]
     );
+
+    useEffect(() => {
+        handleTypingRef.current = handleTyping;
+    }, [handleTyping]);
 
     const retryFailedMessage = useCallback(
         (messageId: string) => {
@@ -723,7 +730,7 @@ export const ChatProvider: React.FC<ChatProviderProps> = ({ children }) => {
             const prevUnread = newConversationMeta[userId]?.unreadCount || 0;
 
             if (newConversationMeta[userId]) {
-                newConversationMeta[userId].unreadCount = 0;
+                newConversationMeta[userId] = { ...newConversationMeta[userId], unreadCount: 0 };
             }
 
             return {
@@ -738,7 +745,7 @@ export const ChatProvider: React.FC<ChatProviderProps> = ({ children }) => {
     useEffect(() => {
         const handleNewMatch = async () => {
             chatService.clearCache();
-            await fetchUsers();
+            await fetchUsers(true);
         };
 
         window.addEventListener('refresh_matches', handleNewMatch);

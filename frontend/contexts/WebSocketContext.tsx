@@ -71,12 +71,15 @@ export const WebSocketProvider: React.FC<WebSocketProviderProps> = ({
         const unsubscribeOnlineUsers = webSocketService.registerHandler("users_online", (message: any) => {
             if (message.users && Array.isArray(message.users)) {
                 setOnlineUsers(message.users);
-                
-                const newStatuses = new Map(userStatuses);
-                message.users.forEach((user: UserStatus) => {
-                    newStatuses.set(user.userId, user);
+                setUserStatuses(prev => {
+                    // The list is complete: whoever is missing from it has left.
+                    const next = new Map(prev);
+                    next.forEach((user, id) => {
+                        if (user.status === "online") next.set(id, { ...user, status: "offline" });
+                    });
+                    message.users.forEach((user: UserStatus) => next.set(user.userId, user));
+                    return next;
                 });
-                setUserStatuses(newStatuses);
             }
         });
 
@@ -120,16 +123,18 @@ export const WebSocketProvider: React.FC<WebSocketProviderProps> = ({
         // Handle bulk status responses
         const unsubscribeStatuses = webSocketService.registerHandler("user_statuses", (message: any) => {
             if (message.data) {
-                const newStatuses = new Map(userStatuses);
-                Object.entries(message.data).forEach(([userId, statusData]: [string, any]) => {
-                    newStatuses.set(userId, {
-                        userId,
-                        status: statusData.status,
-                        lastSeen: statusData.lastSeen,
-                        username: statusData.username
+                setUserStatuses(prev => {
+                    const next = new Map(prev);
+                    Object.entries(message.data).forEach(([userId, statusData]: [string, any]) => {
+                        next.set(userId, {
+                            userId,
+                            status: statusData.status,
+                            lastSeen: statusData.lastSeen,
+                            username: statusData.username
+                        });
                     });
+                    return next;
                 });
-                setUserStatuses(newStatuses);
             }
         });
 
@@ -149,7 +154,10 @@ export const WebSocketProvider: React.FC<WebSocketProviderProps> = ({
                 connectWebSocket();
             }, 100);
             
-            return () => clearTimeout(timer);
+            return () => {
+                clearTimeout(timer);
+                disconnectWebSocket();
+            };
         }
         
         return () => {

@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
 
-const protectedRoutes = ['/profile', '/dashboard', '/settings', '/auth/verify-email'];
+const protectedRoutes = ['/profile', '/settings', '/discover', '/likes', '/chat', '/search', '/views', '/auth/verify-email', '/auth/profile/complete'];
 const authRoutes = ['/auth/login', '/auth/registration'];
 const completionRoutes = ['/auth/profile/complete', '/auth/verify-email'];
 const publicVerifyRoutes = ['/auth/verify-email/verify', '/settings/email-update/verify'];
@@ -22,7 +22,7 @@ function decodeJwt(token: string) {
   }
 }
 
-export function middleware(req: NextRequest) {
+export function proxy(req: NextRequest) {
   const token = req.cookies.get('token')?.value;
   const { pathname } = req.nextUrl;
   const url = req.nextUrl.clone();
@@ -33,6 +33,8 @@ export function middleware(req: NextRequest) {
     if (publicVerifyRoutes.some((route) => pathname.startsWith(route))) {
       return NextResponse.next();
     }
+    // The access cookie lives 15 minutes. With a refresh cookie the page renews it by itself.
+    if (req.cookies.has('refreshToken')) return NextResponse.next();
     if (protectedRoutes.some((route) => pathname.startsWith(route))) {
       url.pathname = '/auth/login';
       return NextResponse.redirect(url);
@@ -42,16 +44,15 @@ export function middleware(req: NextRequest) {
   }
 
   // 2️⃣ Token exists → decode and extract user data
-  let userData;
-  try {
-    userData = decodeJwt(token);
-  } catch (err) {
-    console.error('Invalid token:', err);
+  const session = decodeJwt(token)?.data;
+  if (!session) {
     url.pathname = '/auth/login';
-    return NextResponse.redirect(url);
+    const response = pathname.startsWith('/auth/login') ? NextResponse.next() : NextResponse.redirect(url);
+    response.cookies.delete('token');
+    return response;
   }
 
-  const { is_verified, completed_profile } = userData.data || {};
+  const { is_verified, completed_profile } = session;
 
   // Allow unverified users to access the token verification page
   if (!is_verified && pathname.startsWith('/auth/verify-email/verify')) {
@@ -71,7 +72,7 @@ export function middleware(req: NextRequest) {
 
   // 5️⃣ Prevent verified users from visiting login/signup/verify pages
   if (is_verified &&  completed_profile && (authRoutes.some((route) => pathname.startsWith(route)) || completionRoutes.some((route) => pathname.startsWith(route)))) {
-    url.pathname = `/profile/${userData.data.username}`;
+    url.pathname = `/profile/${session.username}`;
     return NextResponse.redirect(url);
   }
 
@@ -82,13 +83,13 @@ export function middleware(req: NextRequest) {
 // Apply middleware only to specific routes
 export const config = {
   matcher: [
-    '/dashboard/:path*',
     '/profile/:path*',
     '/discover/:path*',
     '/likes/:path*',
     '/chat/:path*',
     '/settings/:path*',
     '/search/:path*',
+    '/views/:path*',
     '/auth/:path*',
   ],
 };

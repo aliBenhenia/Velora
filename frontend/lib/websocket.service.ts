@@ -1,3 +1,5 @@
+import { getWebSocketUrl } from '@/lib/constants/env';
+import { refreshSession } from '@/lib/api';
 import {
     ConnectionStatus,
     MessageHandler,
@@ -8,21 +10,8 @@ import {
 
 // ==== Configuration ====
 
-const getWebSocketUrl = (): string => {
-    if (typeof window === 'undefined') {
-        return 'ws://localhost:5000/ws';
-    }
-
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const host = window.location.hostname;
-    const port = process.env.NEXT_PUBLIC_WS_PORT || '5000';
-
-    return `${protocol}//${host}:${port}/ws`;
-};
-
 const RECONNECT_INITIAL_DELAY = 1000;
 const RECONNECT_MAX_DELAY = 30000;
-const RECONNECT_MAX_ATTEMPTS = 10;
 const PING_INTERVAL = 30000;
 const CONNECTION_TIMEOUT = 10000;
 
@@ -76,12 +65,10 @@ class WebSocketService {
         }
 
         if (this.socket?.readyState === WebSocket.OPEN) {
-            console.log('[WS] Already connected');
             return;
         }
 
         if (this.socket?.readyState === WebSocket.CONNECTING) {
-            console.log('[WS] Connection in progress');
             return;
         }
 
@@ -139,7 +126,6 @@ class WebSocketService {
         }
 
         this.handlers.get(type)!.add(handler as MessageHandler<WebSocketMessage>);
-        console.log(`[WS] Handler registered for: ${type}`);
 
         // Return unsubscribe function
         return () => {
@@ -157,7 +143,6 @@ class WebSocketService {
         const handlers = this.handlers.get(type);
         if (handlers) {
             handlers.delete(handler as MessageHandler<WebSocketMessage>);
-            console.log(`[WS] Handler unregistered for: ${type}`);
 
             if (handlers.size === 0) {
                 this.handlers.delete(type);
@@ -220,7 +205,6 @@ class WebSocketService {
     }
 
     private handleOpen(): void {
-        console.log('[WS] ✅ Connected');
         this.clearConnectionTimeout();
         this.reconnectAttempts = 0;
         this.setStatus('connected');
@@ -228,13 +212,20 @@ class WebSocketService {
     }
 
     private handleClose(event: CloseEvent): void {
-        console.log(`[WS] ❌ Disconnected: code=${event.code}, reason=${event.reason}`);
         this.cleanup();
+        this.socket = null;
 
-        if (this.shouldReconnect && event.code !== 1000) {
-            this.scheduleReconnect();
-        } else {
+        if (!this.shouldReconnect) {
             this.setStatus('disconnected');
+        } else if (event.code === 1008) {
+            // The 15 minute access cookie ran out. Renew it, then connect again.
+            this.setStatus('reconnecting');
+            refreshSession()
+                .then((renewed) => (renewed ? this.scheduleReconnect() : this.setStatus('disconnected')))
+                .catch(() => this.scheduleReconnect());
+        } else {
+            // The host closes long connections every few minutes, so this is a normal event.
+            this.scheduleReconnect();
         }
     }
 
@@ -269,8 +260,6 @@ class WebSocketService {
                     console.error(`[WS] Error in handler for ${message.type}:`, error);
                 }
             });
-        } else {
-            console.log(`[WS] No handler for message type: ${message.type}`);
         }
     }
 
@@ -288,22 +277,16 @@ class WebSocketService {
     }
 
     private scheduleReconnect(): void {
-        if (this.reconnectAttempts >= RECONNECT_MAX_ATTEMPTS) {
-            console.log('[WS] Max reconnection attempts reached');
-            this.setStatus('disconnected');
-            return;
-        }
-
+        if (!this.shouldReconnect || this.reconnectTimeout) return;
         this.setStatus('reconnecting');
 
         const delay = Math.min(
-            RECONNECT_INITIAL_DELAY * Math.pow(2, this.reconnectAttempts),
+            RECONNECT_INITIAL_DELAY * Math.pow(2, Math.min(this.reconnectAttempts, 5)),
             RECONNECT_MAX_DELAY
         );
 
-        console.log(`[WS] Reconnecting in ${delay}ms (attempt ${this.reconnectAttempts + 1})`);
-
         this.reconnectTimeout = setTimeout(() => {
+            this.reconnectTimeout = null;
             this.reconnectAttempts++;
             this.createConnection();
         }, delay);
@@ -341,9 +324,7 @@ class WebSocketService {
 
         this.connectionTimeout = setTimeout(() => {
             if (this.socket?.readyState === WebSocket.CONNECTING) {
-                console.log('[WS] Connection timeout');
-                this.socket.close();
-                this.handleConnectionFailure();
+                this.socket.close(); // triggers handleClose, which schedules the next try
             }
         }, CONNECTION_TIMEOUT);
     }

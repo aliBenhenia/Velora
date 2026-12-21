@@ -44,6 +44,8 @@ export const ChatInput: React.FC<ChatInputProps> = ({
             ref={textareaRef}
             placeholder="Type a message..."
             value={value}
+            maxLength={2000}
+            aria-label="Message"
             onChange={(e) => {
               onChange(e.target.value);
               onTyping(true);
@@ -52,10 +54,11 @@ export const ChatInput: React.FC<ChatInputProps> = ({
             onBlur={() => onTyping(false)}
             rows={1}
             className="flex-1 px-4 py-3 bg-white/10 border border-white/20 rounded-lg text-white placeholder:text-white/50 focus:outline-none focus:ring-2 focus:ring-purple-400 focus:border-transparent resize-none min-h-[44px] max-h-[120px] backdrop-blur-sm"
-            disabled={disabled || sending}
+            disabled={disabled && !sending}
           />
 
           <motion.button
+            aria-label="Send message"
             onClick={onSend}
             disabled={!value.trim() || disabled || sending}
             whileHover={{ scale: 1.05 }}

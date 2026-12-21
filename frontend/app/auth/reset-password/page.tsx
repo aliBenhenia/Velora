@@ -35,7 +35,7 @@ const ResetPasswordPage = () => {
       }
     } catch (err: unknown) {
       if (err instanceof AxiosError) {
-        setError(err.response?.data?.message || "Failed to send reset email. Please try again.");
+        setError(err.response?.data?.error || "Failed to send reset email. Please try again.");
       } else if (err instanceof Error) {
         setError(err.message);
       } else {

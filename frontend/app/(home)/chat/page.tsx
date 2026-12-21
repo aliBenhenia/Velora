@@ -25,7 +25,7 @@ export default function ChatPage() {
   const { isConnected } = useWebSocket();
   const searchParams = useSearchParams();
 
-  const selectedUser = state.users.find(user => user.id === state.selectedUserId || searchParams?.get('id') === user.id.toString());
+  const selectedUser = state.users.find(user => user.id === state.selectedUserId);
 
   useEffect(() => {
     const userId = searchParams?.get('id');
@@ -36,7 +36,7 @@ export default function ChatPage() {
 
   if (state.loading) {
     return (
-      <div className="h-ahto flex items-center justify-center">
+      <div className="h-full flex items-center justify-center">
         <div className="flex flex-col items-center gap-4">
           <Loader2 className="w-8 h-8 text-white animate-spin" />
           <div className="text-white text-xl">Loading chat...</div>
@@ -66,6 +66,7 @@ export default function ChatPage() {
           onToggleSound={toggleSound}
           onCloseSidebar={toggleSidebar}
           onSearchChange={setSearchTerm}
+          conversationMeta={state.conversationMeta}
         />
       }
       content={
@@ -106,7 +107,6 @@ export default function ChatPage() {
           <ChatEmptyState
             isMobile={state.isMobile}
             sidebarOpen={state.sidebarOpen}
-            currentUserId={state.currentUserId}
             onOpenSidebar={toggleSidebar}
           />
         )

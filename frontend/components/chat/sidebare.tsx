@@ -3,7 +3,7 @@ import React from 'react';
 import {
   Search, X
 } from 'lucide-react';
-import { User } from '@/types/chat.types';
+import { ConversationMeta, User } from '@/types/chat.types';
 import { UserList } from './user-list';
 
 
@@ -39,6 +39,7 @@ interface ChatSidebarProps {
   onToggleSound: () => void;
   onCloseSidebar?: () => void;
   onSearchChange: (term: string) => void;
+  conversationMeta: Record<string, ConversationMeta>;
 }
 
 export const ChatSidebar: React.FC<ChatSidebarProps> = ({
@@ -50,6 +51,7 @@ export const ChatSidebar: React.FC<ChatSidebarProps> = ({
   onSelectUser,
   onCloseSidebar,
   onSearchChange,
+  conversationMeta,
 }) => {
   return (
     <>
@@ -78,7 +80,7 @@ export const ChatSidebar: React.FC<ChatSidebarProps> = ({
         </div>
 
         <div className="text-xs text-white/60 mb-2 truncate">
-          User ID: {currentUserId || "Loading..."}
+          {users.length === 1 ? '1 match' : `${users.length} matches`}
         </div>
 
         <UserSearch
@@ -94,6 +96,8 @@ export const ChatSidebar: React.FC<ChatSidebarProps> = ({
           selectedUserId={selectedUserId}
           searchTerm={searchTerm}
           onSelectUser={onSelectUser}
+          conversationMeta={conversationMeta}
+          currentUserId={currentUserId}
         />
       </div>
     </>

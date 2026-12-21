@@ -18,7 +18,7 @@ export default function AuthLayout({
         <div className="w-8 h-8  flex items-center justify-center">
           <Logo width={32} height={32} />
         </div>
-        <span className="text-xl font-bold text-white">Matcha</span>
+        <span className="text-xl font-bold text-white">Velora</span>
       </Link> */}
 
       <div className="relative z-10 w-full max-w-6xl">

@@ -1,238 +1,93 @@
-import { Messages, User } from "../../database/entities/index.js";
-import { createAndSendNotification } from "../utils/notificationHelper.js";
+import { Messages } from '../../database/entities/index.js';
 import { pool } from '../config/config.js';
+import { ONLINE_WINDOW } from '../config/realtime.js';
 
-// ✅ Get messages with pagination
-export async function getMessagesPaginated(senderId: any, receiverId: any, cursor = null, limit = 20) {
-  try {
-    const countResult = await Messages.select(['COUNT(*) as count'])
-      .whereAnd({
-        sender_user_id: senderId,
-        receiver_user_id: receiverId
-      })
-      .run();
-    
-    const countResult2 = await Messages.select(['COUNT(*) as count'])
-      .whereAnd({
-        sender_user_id: receiverId,
-        receiver_user_id: senderId
-      })
-      .run();
-    
-    const totalMessages = (parseInt(countResult.rows[0].count) || 0) + (parseInt(countResult2.rows[0].count) || 0);
+type Id = string | number;
 
-    let messages: any[] = [];
-    
-    if (cursor) {
-      const cursorMsg = await Messages.select(['sent_at'])
-        .where('id', cursor)
-        .run();
-      
-      if (cursorMsg.rows.length === 0) {
-        return { messages: [], hasMore: false, nextCursor: null, totalMessages };
-      }
-      
-      const cursorTimestamp = cursorMsg.rows[0].sent_at;
-      
-      const query1 = Messages.select(['id', 'sender_user_id', 'receiver_user_id', 'content', 'sent_at', 'is_read'])
-        .whereAnd({
-          sender_user_id: senderId,
-          receiver_user_id: receiverId
-        })
-        .where('sent_at', cursorTimestamp, '<');
-      const olderResult1Final = await query1.orderBy('sent_at', 'DESC').limit(limit).run();
+const toMessage = (row: any) => ({
+  id: row.id,
+  senderId: row.sender_user_id,
+  receiverId: row.receiver_user_id,
+  content: row.content,
+  timestamp: row.sent_at,
+  read: row.is_read,
+});
 
-      const query2 = Messages.select(['id', 'sender_user_id', 'receiver_user_id', 'content', 'sent_at', 'is_read'])
-        .whereAnd({
-          sender_user_id: receiverId,
-          receiver_user_id: senderId
-        })
-        .where('sent_at', cursorTimestamp, '<');
-      const olderResult2Final = await query2.orderBy('sent_at', 'DESC').limit(limit).run();
-      
-      const combinedRows = [...olderResult1Final.rows, ...olderResult2Final.rows];
-      const seenIds = new Set();
-      const uniqueRows = combinedRows.filter((msg: any) => {
-        if (seenIds.has(msg.id)) return false;
-        seenIds.add(msg.id);
-        return true;
-      });
+const COLUMNS = 'id, sender_user_id, receiver_user_id, content, sent_at, is_read';
 
-      messages = uniqueRows
-        .sort((a: any, b: any) => new Date(b.sent_at).getTime() - new Date(a.sent_at).getTime())
-        .slice(0, limit);
-    } else {
-      const latestResult1 = await Messages.select(['id', 'sender_user_id', 'receiver_user_id', 'content', 'sent_at', 'is_read'])
-        .whereAnd({
-          sender_user_id: senderId,
-          receiver_user_id: receiverId
-        })
-        .orderBy('sent_at', 'DESC')
-        .limit(limit)
-        .run();
-      
-      const latestResult2 = await Messages.select(['id', 'sender_user_id', 'receiver_user_id', 'content', 'sent_at', 'is_read'])
-        .whereAnd({
-          sender_user_id: receiverId,
-          receiver_user_id: senderId
-        })
-        .orderBy('sent_at', 'DESC')
-        .limit(limit)
-        .run();
-      
-      const combinedRows = [...latestResult1.rows, ...latestResult2.rows];
-      const seenIds = new Set();
-      const uniqueRows = combinedRows.filter((msg: any) => {
-        if (seenIds.has(msg.id)) return false;
-        seenIds.add(msg.id);
-        return true;
-      });
-
-      messages = uniqueRows
-        .sort((a: any, b: any) => new Date(b.sent_at).getTime() - new Date(a.sent_at).getTime())
-        .slice(0, limit);
-    }
-
-    messages = messages.reverse();
-
-    const hasMore = cursor 
-      ? messages.length === limit
-      : totalMessages > limit;
-
-    const nextCursor = messages.length > 0 ? messages[0].id : null;
-
-    return {
-      messages: messages.map((msg: any) => ({
-        id: msg.id,
-        senderId: msg.sender_user_id,
-        receiverId: msg.receiver_user_id,
-        content: msg.content,
-        timestamp: msg.sent_at,
-        read: msg.is_read
-      })),
-      hasMore,
-      nextCursor,
-      totalMessages
-    };
-  } catch (error) {
-    console.error("❌ Error fetching paginated messages:", error);
-    throw error;
-  }
+/** Only two people who like each other, with no block between them, may chat. */
+export async function canChat(a: Id, b: Id): Promise<'ok' | 'missing' | 'blocked' | 'not_matched'> {
+  const { rows } = await pool.query(
+    `SELECT
+       EXISTS(SELECT 1 FROM users WHERE id = $2) AS found,
+       EXISTS(SELECT 1 FROM blocks WHERE (blocker_user_id = $1 AND blocked_user_id = $2)
+                                      OR (blocker_user_id = $2 AND blocked_user_id = $1)) AS blocked,
+       EXISTS(SELECT 1 FROM likes WHERE liker_user_id = $1 AND liked_user_id = $2)
+         AND EXISTS(SELECT 1 FROM likes WHERE liker_user_id = $2 AND liked_user_id = $1) AS matched`,
+    [a, b]
+  );
+  const { found, blocked, matched } = rows[0];
+  if (!found) return 'missing';
+  if (blocked) return 'blocked';
+  return matched ? 'ok' : 'not_matched';
 }
 
-export async function getAllUsersExcept(currentUserId: any) {
-  try {
-    const result = await pool.query(`
-      SELECT u.id, u.username, u.email, u.created_at,
-             CASE WHEN b.id IS NOT NULL THEN true ELSE false END as is_blocked
-      FROM users u
-      INNER JOIN likes l1 ON l1.liker_user_id = $1 AND l1.liked_user_id = u.id
-      INNER JOIN likes l2 ON l2.liker_user_id = u.id AND l2.liked_user_id = $1
-      LEFT JOIN blocks b ON (b.blocker_user_id = u.id AND b.blocked_user_id = $1) OR (b.blocker_user_id = $1 AND b.blocked_user_id = u.id)
-      ORDER BY u.username ASC
-    `, [currentUserId]);
-    return result.rows;
-  } catch (error) {
-    console.error("❌ Error in getAllUsersExcept:", error);
-    throw error;
-  }
+/** Newest page first in the query, oldest first in the answer. `cursor` is the oldest id shown. */
+export async function getMessagesPaginated(userId: Id, otherId: Id, cursor: number | null, limit: number) {
+  const pair = `((sender_user_id = $1 AND receiver_user_id = $2) OR (sender_user_id = $2 AND receiver_user_id = $1))`;
+  const [page, count] = await Promise.all([
+    pool.query(
+      `SELECT ${COLUMNS} FROM messages WHERE ${pair} AND ($3::int IS NULL OR id < $3) ORDER BY id DESC LIMIT $4`,
+      [userId, otherId, cursor, limit + 1]
+    ),
+    pool.query(`SELECT COUNT(*)::int AS total FROM messages WHERE ${pair}`, [userId, otherId]),
+  ]);
+  const hasMore = page.rows.length > limit;
+  const messages = page.rows.slice(0, limit).reverse().map(toMessage);
+  return { messages, hasMore, nextCursor: hasMore ? messages[0].id : null, totalMessages: count.rows[0].total };
 }
 
-export async function userExists(userId: any) {
-  try {
-    if (!userId || isNaN(userId)) {
-      return false;
-    }
-    const result = await User.select(['id'])
-      .where('id', userId)
-      .run();
-    return result.rows.length > 0;
-  } catch (error) {
-    console.error("❌ Error checking user existence for ID", userId, ":", error);
-    return false;
-  }
+/** Everyone the user matched with, plus the last message and how many are unread. */
+export async function getConversations(userId: Id) {
+  const { rows } = await pool.query(
+    `SELECT u.id, u.username, u.first_name, u.last_name, p.last_seen,
+            (SELECT photo_url FROM photos WHERE user_id = u.id AND is_profile_picture LIMIT 1) AS profile_photo,
+            EXISTS(SELECT 1 FROM ws_presence w WHERE w.user_id = u.id AND w.last_seen > NOW() - ${ONLINE_WINDOW}) AS is_online,
+            EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker_user_id = u.id AND b.blocked_user_id = $1)
+                                             OR (b.blocker_user_id = $1 AND b.blocked_user_id = u.id)) AS is_blocked,
+            (SELECT COUNT(*)::int FROM messages m WHERE m.sender_user_id = u.id AND m.receiver_user_id = $1 AND NOT m.is_read) AS "unreadCount",
+            (SELECT json_build_object('content', m.content, 'timestamp', m.sent_at, 'senderId', m.sender_user_id::text)
+             FROM messages m WHERE (m.sender_user_id = u.id AND m.receiver_user_id = $1) OR (m.sender_user_id = $1 AND m.receiver_user_id = u.id)
+             ORDER BY m.id DESC LIMIT 1) AS "lastMessage"
+     FROM likes l1
+     JOIN likes l2 ON l2.liker_user_id = l1.liked_user_id AND l2.liked_user_id = l1.liker_user_id
+     JOIN users u ON u.id = l1.liked_user_id
+     LEFT JOIN profiles p ON p.user_id = u.id
+     WHERE l1.liker_user_id = $1
+     ORDER BY (SELECT MAX(id) FROM messages m WHERE (m.sender_user_id = u.id AND m.receiver_user_id = $1) OR (m.sender_user_id = $1 AND m.receiver_user_id = u.id)) DESC NULLS LAST, u.username`,
+    [userId]
+  );
+  return rows;
 }
 
-export async function getMessages(senderId: any, receiverId: any) {
-  try {
-    const result = await Messages.select(['id', 'sender_user_id', 'receiver_user_id', 'content', 'sent_at', 'is_read'])
-      .whereAnd({
-        sender_user_id: senderId,
-        receiver_user_id: receiverId
-      })
-      .run();
-    
-    const result2 = await Messages.select(['id', 'sender_user_id', 'receiver_user_id', 'content', 'sent_at', 'is_read'])
-      .whereAnd({
-        sender_user_id: receiverId,
-        receiver_user_id: senderId
-      })
-      .run();
-    
-    const allMessages = [...result.rows, ...result2.rows];
-    allMessages.sort((a: any, b: any) => 
-      new Date(a.sent_at).getTime() - new Date(b.sent_at).getTime()
-    );
-    
-    return allMessages.map((msg: any) => ({
-      id: msg.id,
-      senderId: msg.sender_user_id,
-      receiverId: msg.receiver_user_id,
-      content: msg.content,
-      timestamp: msg.sent_at,
-      read: msg.is_read
-    }));
-  } catch (error) {
-    console.error("❌ Error fetching messages:", error);
-    throw error;
-  }
+export async function saveMessage(senderId: Id, receiverId: Id, content: string) {
+  const result = await Messages.insert({
+    sender_user_id: senderId,
+    receiver_user_id: receiverId,
+    content,
+    sent_at: new Date(),
+    is_read: false,
+  })
+    .returning(COLUMNS.split(', '))
+    .run();
+  return toMessage(result!.rows[0]);
 }
 
-export async function saveMessage(senderId: any, receiverId: any, content: any) {
-  try {
-    const result = await Messages.insert({
-      sender_user_id: senderId,
-      receiver_user_id: receiverId,
-      content: content,
-      sent_at: new Date(),
-      is_read: false
-    })
-      .returning(['id', 'sender_user_id', 'receiver_user_id', 'content', 'sent_at', 'is_read'])
-      .run();
-    
-    const message = result.rows[0];
-    return {
-      id: message.id,
-      senderId: message.sender_user_id,
-      receiverId: message.receiver_user_id,
-      content: message.content,
-      timestamp: message.sent_at,
-      read: message.is_read
-    };
-  } catch (error) {
-    console.error("❌ Error saving message:", error);
-    throw error;
-  }
-}
-
-export async function markMessagesAsRead(senderId: any, receiverId: any) {
-  try {
-    await Messages.update({
-      is_read: true
-    })
-      .where('sender_user_id', senderId)
-      .whereAnd({ receiver_user_id: receiverId, is_read: false })
-      .run();
-  } catch (error) {
-    console.error("❌ Error marking messages as read:", error);
-    throw error;
-  }
-}
-
-export async function createNotification(userId: any, fromUserId: any) {
-  try {
-    await createAndSendNotification(userId, 'message', fromUserId);
-  } catch (error) {
-    console.error("❌ Error creating notification:", error);
-  }
+/** Marks what `senderId` sent to `receiverId` as read. Returns how many were still unread. */
+export async function markMessagesAsRead(senderId: Id, receiverId: Id): Promise<number> {
+  const { rowCount } = await pool.query(
+    'UPDATE messages SET is_read = TRUE WHERE sender_user_id = $1 AND receiver_user_id = $2 AND NOT is_read',
+    [senderId, receiverId]
+  );
+  return rowCount ?? 0;
 }

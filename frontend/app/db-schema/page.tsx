@@ -463,7 +463,7 @@ CREATE INDEX idx_reports_reported ON reports(reported_user_id);
     <div className="min-h-screen bg-linear-to-br from-pink-50 via-purple-50 to-blue-50 p-6">
       <div className="max-w-7xl mx-auto">
         <div className="text-center mb-8">
-          <h1 className="text-4xl font-bold text-gray-800 mb-2">Matcha Project</h1>
+          <h1 className="text-4xl font-bold text-gray-800 mb-2">Velora Project</h1>
           <p className="text-gray-600">Class Diagram & Database Schema</p>
           <p className="text-sm text-gray-500 mt-2">Express.js | PostgreSQL | No ORM</p>
         </div>

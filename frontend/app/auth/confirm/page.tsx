@@ -39,8 +39,8 @@ const ConfirmPassword = () => {
       return;
     }
 
-    if (newPassword.length < 6) {
-      setError("Password must be at least 6 characters long");
+    if (newPassword.length < 8) {
+      setError("Password must be at least 8 characters long");
       return;
     }
 
@@ -61,7 +61,7 @@ const ConfirmPassword = () => {
       }
     } catch (err: unknown) {
       if (err instanceof AxiosError) {
-        setError(err.response?.data?.message || "Failed to reset password. Please try again.");
+        setError(err.response?.data?.error || "Failed to reset password. Please try again.");
       } else if (err instanceof Error) {
         setError(err.message);
       } else {
@@ -226,7 +226,7 @@ const ConfirmPassword = () => {
 
         <div className="mt-4 text-center">
           <p className="text-white/40 text-xs">
-            Make sure your password is at least 6 characters long.
+            Make sure your password is at least 8 characters long.
           </p>
         </div>
       </motion.div>

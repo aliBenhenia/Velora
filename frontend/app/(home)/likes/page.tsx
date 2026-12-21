@@ -7,7 +7,7 @@ import Link from 'next/link';
 import { Flame } from 'lucide-react';
 import { LikesProvider, useLikes } from '@/contexts/likes-context';
 
-const BASE_URL = process.env.NEXT_PUBLIC_BASE_URL || "http://localhost:5000"
+const BASE_URL = process.env.NEXT_PUBLIC_BASE_URL ?? ''
 
 function LikesContent() {
   const { likes, loading, hasMore, fetchMore, fetchLikes } = useLikes();
@@ -37,6 +37,10 @@ function LikesContent() {
         <p className="text-purple-200">People who liked you</p>
       </div>
 
+      {!loading && likes.length === 0 && (
+        <p className="text-center text-white/60">No new likes yet. People you matched with are in Chat.</p>
+      )}
+
       <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
         {likes.map((like, index) => (
           <motion.div
@@ -48,7 +52,7 @@ function LikesContent() {
           >
             <div className="relative overflow-hidden rounded-2xl aspect-square">
               <Image
-                src={like.photos[0]?.photo_url || '/placeholder.jpg'}
+                src={(like.photos.find((p) => p.is_profile_picture) ?? like.photos[0])?.photo_url || '/placeholder.svg'}
                 alt={`Profile ${like.id}`}
                 width={100}
                 height={100}

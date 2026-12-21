@@ -1,4 +1,3 @@
-import fetch from 'node-fetch';
 
 export async function reverseGeocode(latitude: any, longitude: any) {
   const url = `https://nominatim.openstreetmap.org/reverse?lat=${latitude}&lon=${longitude}&format=json`;
@@ -6,7 +5,7 @@ export async function reverseGeocode(latitude: any, longitude: any) {
   const timeout = setTimeout(() => controller.abort(), 5000);
   const response = await fetch(url, {
     headers: {
-      'User-Agent': 'MatchaApp/1.0 (contact@matcha-app.com)',
+      'User-Agent': 'Velora/1.0 (+https://github.com/aliBenhenia/Velora)',
       Accept: 'application/json',
     },
     signal: controller.signal,

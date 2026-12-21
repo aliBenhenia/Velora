@@ -87,3 +87,5 @@ if (!isVercel) {
 }
 
 export default server;
+// Works for loaders that read `module.exports` and for those that read its `default`.
+module.exports = Object.assign(server, { default: server });

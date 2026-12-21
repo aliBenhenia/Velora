@@ -12,25 +12,8 @@ services:
       - "5431:5432"
     volumes:
       - postgres_data_prod:/var/lib/postgresql/data
-      - ./backend/db:/docker-entrypoint-initdb.d
     networks:
       - app-network
-
-  # ====================
-  # Redis Cache
-  # ====================
-  redis:
-    image: redis:7
-    container_name: redis-prod
-    restart: always
-    env_file:
-      - .env
-    volumes:
-      - redis_data_prod:/data
-    networks:
-      - app-network
-    ports:
-      - "6380:6379"
 
   # ====================
   # Backend (Express)
@@ -48,11 +31,8 @@ services:
       - NODE_ENV=production
     depends_on:
       - postgres
-      - redis
     expose:
       - "5000"
-    volumes:
-      - uploads_data:/app/uploads
     networks:
       - app-network
 
@@ -110,5 +90,3 @@ networks:
 
 volumes:
   postgres_data_prod:
-  redis_data_prod:
-  uploads_data:

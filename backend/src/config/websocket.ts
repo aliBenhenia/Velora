@@ -1,309 +1,138 @@
-import { WebSocketServer, WebSocket, RawData } from 'ws';
+import { randomUUID } from 'node:crypto';
+import type { Server } from 'node:http';
+import { WebSocketServer, WebSocket } from 'ws';
 import jwtHelper from '../middlewares/authMiddleware.js';
-import type { IncomingMessage, Server, ServerResponse } from 'node:http';
+import { handleChatEvent } from '../sockets/chatSocket.js';
+import { siteUrl, isProduction } from './env.js';
+import {
+  addSocket, removeSocket, ensureListener, publish, touchPresence, dropPresence, isUserOnline, onlineUsers,
+} from './realtime.js';
+import { pool } from './config.js';
 
-declare module 'ws' {
-  interface WebSocket {
-    userId?: string | number;
+// A page reload or the regular reconnect closes one socket and opens the next one within seconds.
+const OFFLINE_GRACE_MS = 4000;
+
+export { isUserOnline } from './realtime.js';
+
+const send = (ws: WebSocket, message: unknown) => {
+  if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(message));
+};
+
+/** Browsers always send Origin. Refusing foreign ones stops other sites from using the cookies. */
+const allowedOrigin = (origin: string | undefined, host: string | undefined) => {
+  if (!origin) return true;
+  try {
+    const { host: originHost } = new URL(origin);
+    return originHost === host || origin === siteUrl || (!isProduction && /^localhost(:|$)/.test(originHost));
+  } catch {
+    return false;
   }
-}
+};
 
-interface OnlineUser {
-  userId: string | number;
-  status: 'online' | 'offline';
-  username?: string;
-  lastSeen?: Date;
-}
-
-interface ChatMessage {
-  type: string;
-  payload?: any;
-}
-
-interface MessageHandler {
-  (messageType: string, handler: (ws: WebSocket, data: any) => Promise<void>): void;
-}
-
-interface NotificationHandler {
-  (userId: string | number, notification: any): Promise<void>;
-}
-
-// Store connected clients: userId -> WebSocket connection
-const clients = new Map();
-
-// Store user status with timestamps: userId -> { status: 'online'|'offline', lastSeen: Date }
-const userStatus = new Map();
-
-// Chat-specific handlers
-const chatHandlers = new Map();
-
-export const setupWebSocket = (server: Server<typeof IncomingMessage, typeof ServerResponse>) => {
-  const wss = new WebSocketServer({ 
+export const setupWebSocket = (server: Server) => {
+  const wss = new WebSocketServer({
     server,
-    path: '/ws'
+    path: '/ws',
+    maxPayload: 16 * 1024,
+    verifyClient: ({ origin, req }: { origin?: string; req: any }) =>
+      allowedOrigin(origin, req.headers['x-forwarded-host'] || req.headers.host),
   });
 
   wss.on('connection', (ws, req) => {
-    console.log('🔌 New WebSocket connection attempt');
-    
     const token = jwtHelper.getTokeFromCookies(req as any);
-
-    if (!token) {
-      console.log('❌ No token provided');
+    const session = token ? (jwtHelper.decodeToken(token) as any)?.data : null;
+    if (!session?.id) {
       ws.close(1008, 'Authentication required');
       return;
     }
 
-    try {
-      // Decode token - always returns { data: sessionData }
-      const decoded = jwtHelper.decodeToken(token) as { data: { id: string; username?: string } } | null;
-      
-      if (!decoded || !decoded.data) {
-        console.log('❌ Invalid token');
-        ws.close(1008, 'Invalid authentication token');
-        return;
+    const userId = String(session.id);
+    const connectionId = randomUUID();
+    let closed = false;
+
+    // Listeners first, then the slow work, so that no early message is lost.
+    ws.on('message', async (raw) => {
+      try {
+        const data = JSON.parse(raw.toString());
+        if (data?.type === 'ping') {
+          await touchPresence(connectionId, userId);
+          send(ws, { type: 'pong' });
+          send(ws, { type: 'users_online', users: await onlineUsers() });
+        } else if (data?.type === 'get_user_status') {
+          await sendStatuses(ws, data.userIds);
+        } else {
+          await handleChatEvent(userId, data);
+        }
+      } catch (error) {
+        console.error('WebSocket message failed:', error instanceof Error ? error.message : error);
       }
+    });
 
-      // Extract user ID from token - always in data.id and enforce string type for Map lookups
-      const userId = String(decoded.data.id);
+    ws.on('error', (error) => console.error('WebSocket error:', error.message));
 
-      // Get username from token
-      const username = decoded.data.username || `User ${userId}`;
+    ws.on('close', async () => {
+      closed = true;
+      removeSocket(userId, ws);
+      try {
+        const last = await dropPresence(connectionId, userId);
+        if (!last) return;
+        await new Promise((resolve) => setTimeout(resolve, OFFLINE_GRACE_MS));
+        if (await isUserOnline(userId)) return;
+        await publish(null, {
+          type: 'user_status_change',
+          data: { userId, status: 'offline', lastSeen: new Date().toISOString(), username: session.username },
+        });
+      } catch (error) {
+        console.error('WebSocket cleanup failed:', error instanceof Error ? error.message : error);
+      }
+    });
 
-      // Store connection
-      clients.set(userId, ws);
-      
-      // Update user status to online
-      userStatus.set(userId, { 
-        status: 'online', 
-        lastSeen: new Date(),
-        username
-      });
-      
-      console.log(`✅ User ${userId} (${username}) connected`);
-      console.log(`📊 Total connected: ${clients.size}`);
-
-      // Broadcast status change to all connected clients
-      broadcastUserStatus(userId, 'online', username);
-
-      // Send connection success message with current online users
-      ws.send(JSON.stringify({
-        type: 'connection',
-        message: 'Connected to notification service',
-        userId,
-        onlineUsers: getOnlineUsersList()
-      }));
-
-      // Send initial online users list
-      ws.send(JSON.stringify({
-        type: 'users_online',
-        users: getOnlineUsersList()
-      }));
-
-      // Handle client messages
-      ws.on('message', (message: RawData) => {
-        try {
-          const data: ChatMessage = JSON.parse(message.toString());
-
-          if (data.type === 'ping') {
-            ws.send(JSON.stringify({ type: 'pong' }));
-            
-            // Update last seen on ping
-            const status = userStatus.get(userId);
-            if (status) {
-              status.lastSeen = new Date();
-              userStatus.set(userId, status);
-            }
-          }
-          else if (data.type === 'chat_message' || 
-                   data.type === 'typing_start' || 
-                   data.type === 'typing_stop' ||
-                   data.type === 'mark_read') {
-            handleChatMessage(userId, data);
-          }
-          else if (data.type === 'get_user_status') {
-            handleStatusRequest(ws, data);
-          }
-        } catch (error) {
-          console.error('Error parsing message:', error);
+    void (async () => {
+      try {
+        addSocket(userId, ws);
+        await ensureListener();
+        const wasOnline = await isUserOnline(userId);
+        await touchPresence(connectionId, userId);
+        if (closed) {
+          await dropPresence(connectionId, userId);
+          return;
         }
-      });
-
-      // Handle disconnection
-      ws.on('close', () => {
-        clients.delete(userId);
-        
-        const status = userStatus.get(userId);
-        if (status) {
-          status.status = 'offline';
-          status.lastSeen = new Date();
-          userStatus.set(userId, status);
+        send(ws, { type: 'connection', userId });
+        send(ws, { type: 'users_online', users: await onlineUsers() });
+        if (!wasOnline) {
+          await publish(null, {
+            type: 'user_status_change',
+            data: { userId, status: 'online', lastSeen: new Date().toISOString(), username: session.username },
+          });
         }
-        
-        console.log(`🔌 User ${userId} disconnected`);
-        console.log(`📊 Remaining connected: ${clients.size}`);
-        
-        broadcastUserStatus(userId, 'offline');
-      });
-
-      // Handle errors
-      ws.on('error', (error: unknown) => {
-        const errorMsg = error instanceof Error ? error.message : String(error);
-        console.error(`WebSocket error for user ${userId}:`, errorMsg);
-        clients.delete(userId);
-        
-        const status = userStatus.get(userId);
-        if (status) {
-          status.status = 'offline';
-          status.lastSeen = new Date();
-          userStatus.set(userId, status);
-        }
-        
-        broadcastUserStatus(userId, 'offline');
-      });
-
-    } catch (error: unknown) {
-      const errorMsg = error instanceof Error ? error.message : String(error);
-      console.log('❌ Error:', errorMsg);
-      ws.close(1008, 'Invalid authentication token');
-    }
+      } catch (error) {
+        console.error('WebSocket setup failed:', error instanceof Error ? error.message : error);
+        ws.close(1011, 'Try again');
+      }
+    })();
   });
 
-  console.log('🚀 WebSocket server initialized');
   return wss;
 };
 
-// Handle status request
-function handleStatusRequest(ws: WebSocket, data: any): void {
-  const { userIds } = data;
-  
-  if (Array.isArray(userIds)) {
-    const statuses: Record<string, any> = {};
-    userIds.forEach((id: any) => {
-      const idStr = id.toString();
-      const status = userStatus.get(idStr) || { 
-        status: 'offline', 
-        lastSeen: null,
-        username: null 
-      };
-      statuses[idStr] = {
-        status: status.status,
-        lastSeen: status.lastSeen,
-        username: status.username
-      };
-    });
-    
-    ws.send(JSON.stringify({
-      type: 'user_statuses',
-      data: statuses
-    }));
-  }
+async function sendStatuses(ws: WebSocket, userIds: unknown) {
+  if (!Array.isArray(userIds)) return;
+  const ids = userIds.map(Number).filter(Number.isInteger).slice(0, 100);
+  if (ids.length === 0) return;
+
+  const online = new Set((await onlineUsers()).map((user) => user.userId));
+  const { rows } = await pool.query(
+    'SELECT u.id::text AS id, u.username, p.last_seen FROM users u LEFT JOIN profiles p ON p.user_id = u.id WHERE u.id = ANY($1)',
+    [ids]
+  );
+  const data = Object.fromEntries(
+    rows.map((row) => [
+      row.id,
+      { status: online.has(row.id) ? 'online' : 'offline', lastSeen: row.last_seen, username: row.username },
+    ])
+  );
+  send(ws, { type: 'user_statuses', data });
 }
 
-// Broadcast user status change to all connected clients
-function broadcastUserStatus(userId: string | number, status: string, username?: string | null): void {
-  const statusData = {
-    userId,
-    status,
-    lastSeen: new Date(),
-    username,
-    timestamp: new Date().toISOString()
-  };
-
-  clients.forEach((client: WebSocket) => {
-    if (client.readyState === 1) {
-      client.send(JSON.stringify({
-        type: 'user_status_change',
-        data: statusData
-      }));
-    }
-  });
-  
-  console.log(`📢 User ${userId} is now ${status}`);
-}
-
-// Handle chat messages
-async function handleChatMessage(senderId: string | number, data: any): Promise<void> {
-  const handler = chatHandlers.get(data.type);
-  
-  if (handler) {
-    console.log(`[WS] 🔄 Routing ${data.type} message from user ${senderId}`);
-    await handler(senderId, data);
-  } else {
-    console.warn(`[WS] ⚠️ No handler found for message type: ${data.type}`);
-  }
-}
-
-// Send real-time message
-export const sendRealTimeMessage = (receiverId: string, messageData: any) => {
-  const receiverIdStr = receiverId;
-  const client = clients.get(receiverIdStr);
-  
-  if (client && client.readyState === 1) {
-    client.send(JSON.stringify({
-      type: 'chat_message',
-      data: messageData
-    }));
-    return true;
-  }
-  
-  console.log(`⚠️ User ${receiverIdStr} not connected`);
-  return false;
-};
-
-// Register chat handler
-export const registerChatHandler = (messageType: string, handler: (senderId: string | number, data: any) => Promise<void>): void => {
-  chatHandlers.set(messageType, handler);
-};
-
-// Send notification
-export const sendNotificationToUser = (userId: string | number, notification: any): boolean => {
-  const userIdStr = userId.toString();
-  const client = clients.get(userIdStr);
-
-  if (client && client.readyState === 1) {
-    client.send(JSON.stringify({
-      type: 'notification',
-      data: notification
-    }));
-    return true;
-  }
-  
-  return false;
-};
-
-// Get online users list with details
-export const getOnlineUsersList = (): OnlineUser[] => {
-  const onlineUsers: OnlineUser[] = [];
-  clients.forEach((client: WebSocket, userId: string | number) => {
-    if (client.readyState === 1) {
-      const status = userStatus.get(userId) || { 
-        status: 'online', 
-        lastSeen: new Date(),
-        username: `User ${userId}`
-      };
-      onlineUsers.push({
-        userId,
-        status: status.status,
-        username: status.username,
-        lastSeen: status.lastSeen
-      });
-    }
-  });
-  return onlineUsers;
-};
-
-// Check if user is online
-export const isUserOnline = (userId: string) => {
-  const userIdStr = userId;
-  const client = clients.get(userIdStr);
-  return client && client.readyState === 1;
-};
-
-// Debug function
-export const debugConnections = () => {
-  return {
-    connectedUsers: Array.from(clients.keys()),
-    userStatuses: Array.from(userStatus.entries())
-  };
-};
+export const sendNotificationToUser = (userId: string | number, notification: any) =>
+  publish(userId, { type: 'notification', data: notification });

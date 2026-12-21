@@ -7,7 +7,7 @@ import { Skeleton } from './ui/skeleton';
 import { Suggestions } from '@/contexts/discover-context';
 
 const MatchesCarousel = () => {
-  const backend_url = process.env.NEXT_PUBLIC_BASE_URL || 'http://localhost:5000';
+  const backend_url = process.env.NEXT_PUBLIC_BASE_URL ?? '';
   const [matches, setMatches] = useState<Suggestions[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -57,12 +57,12 @@ const MatchesCarousel = () => {
               className="flex-shrink-0 w-20 h-20 rounded-full border-2 border-purple-500 overflow-hidden relative cursor-pointer"
               whileHover={{ scale: 1.1 }}
               whileTap={{ scale: 0.95 }}
-              onClick={() => (window.location.href = `/chat/${match.id}`)}
+              onClick={() => (window.location.href = `/chat?id=${match.id}`)}
             >
               <Image
                 src={
                   match.photos.find((item) => item.is_profile_picture)
-                    ?.photo_url || '/placeholder.jpg'
+                    ?.photo_url || '/placeholder.svg'
                 }
                 alt={`${match.first_name} ${match.last_name}`}
                 fill

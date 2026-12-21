@@ -23,16 +23,18 @@ export default function ProfileInfo({
                     <h1 className="text-4xl font-bold bg-linear-to-r from-white via-purple-200 to-pink-200 bg-clip-text text-transparent">
                         {currentProfile?.first_name} {currentProfile?.last_name}
                     </h1>
-                    <span className="bg-linear-to-r from-blue-500 to-purple-500 text-white text-xs font-bold px-3 py-1 rounded-full b">
-                        Verified
-                    </span>
+                    {currentProfile?.email_confirmed && (
+                        <span className="bg-linear-to-r from-blue-500 to-purple-500 text-white text-xs font-bold px-3 py-1 rounded-full">
+                            Verified
+                        </span>
+                    )}
                 </div>
 
                 {/* Location */}
                 <div className="flex items-center gap-2 text-gray-300 mb-2">
                     <MapPin className="w-5 h-5 text-purple-400" />
                     <span className="text-lg">
-                        {currentProfile.city || "Location"}, {currentProfile.country || "Country"}
+                        {[currentProfile.city, currentProfile.country].filter(Boolean).join(", ") || "Location not set"}
                     </span>
                     {flagUrl && (
                         <Image

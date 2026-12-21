@@ -1,6 +1,6 @@
 "use client"
 
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { useRouter } from "next/navigation"
 import Link from "next/link"
 import { Button } from "@/components/ui/button"
@@ -10,10 +10,12 @@ import { motion } from "framer-motion"
 import { Eye, EyeOff, Lock, User, ArrowRight, Heart } from "lucide-react"
 import api from "@/lib/api"
 import Logo from '@/components/Logo';
+import { useAuthFeatures } from '@/lib/use-auth-features';
 import { AxiosError } from "axios"
 
 export default function LoginPage() {
   const router = useRouter()
+  const features = useAuthFeatures()
   const [formData, setFormData] = useState({
     username: "",
     password: "",
@@ -22,17 +24,24 @@ export default function LoginPage() {
   const [loading, setLoading] = useState(false)
   const [showPassword, setShowPassword] = useState(false)
 
+  // Google sends people back here when its sign-in did not work.
+  useEffect(() => {
+    const reason = new URLSearchParams(window.location.search).get("error")
+    if (reason === "google_off") setError("Google sign-in is not set up on this site yet.")
+    else if (reason) setError("Google sign-in did not work. Please try again.")
+  }, [])
+
   const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault()
     setError("")
     setLoading(true)
 
     try {
-      await api.post("/auth/login", {
+      const res = await api.post("/auth/login", {
         username: formData.username,
         password: formData.password,
       })
-      router.push(`/profile/${formData.username}`) // Redirect after login
+      router.push(`/profile/${res.data.user.username}`) // Redirect after login
     } catch (err) {
       if (err instanceof AxiosError && err.response) {
         if (err.response.data?.requiresVerification) {
@@ -82,7 +91,7 @@ export default function LoginPage() {
             <div className="size-[]  flex items-center justify-center">
               <Logo width={100} height={100} color="white" />
             </div>
-            <span className="text-2xl font-bold text-white">Matcha</span>
+            <span className="text-2xl font-bold text-white">Velora</span>
           </motion.div>
 
           <motion.div
@@ -243,6 +252,8 @@ export default function LoginPage() {
               </motion.div>
             </form>
 
+            {features.google && (
+              <>
             {/* Divider */}
             <div className="flex items-center my-6">
               <div className="grow border-t border-white/20"></div>
@@ -257,7 +268,7 @@ export default function LoginPage() {
                 animate={{ opacity: 1, y: 0 }}
                 transition={{ duration: 0.4, delay: 0.6 }}
                 className="flex items-center justify-center w-full py-3 px-4 bg-white/10 hover:bg-white/20 rounded-2xl text-white transition-colors border border-white/20"
-                onClick={() => { window.location.href = `${process.env.NEXT_PUBLIC_BASE_URL || "http://localhost:5000"}/api/oauth/google` }}
+                onClick={() => { window.location.href = `${process.env.NEXT_PUBLIC_BASE_URL ?? ''}/api/oauth/google` }}
               >
                 <svg className="w-5 h-5 mr-2" viewBox="0 0 24 24">
                   <path fill="currentColor" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" />
@@ -268,6 +279,8 @@ export default function LoginPage() {
                 Google
               </motion.button>
             </div>
+              </>
+            )}
 
             {/* Register Link */}
             <motion.p

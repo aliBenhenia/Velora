@@ -1,16 +1,17 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { motion, useAnimation, AnimatePresence } from 'framer-motion';
 import { Heart, Info, Loader, X, MapPin, Award, Clock, User, Globe } from 'lucide-react';
 import Image from 'next/image';
-import api from '@/lib/api';
+import { toast } from 'sonner';
+import api, { errorMessage } from '@/lib/api';
 import { Suggestions, useDiscover } from '@/contexts/discover-context';
 import MatchPopup, { MatchData } from '@/components/matchPopup';
 import { getImageUrl } from '@/lib/utils';
 import { useGlobal } from '@/contexts/globalcontext';
 
-const BASE_URL = process.env.NEXT_PUBLIC_BASE_URL || 'http://localhost:5000';
+const BASE_URL = process.env.NEXT_PUBLIC_BASE_URL ?? '';
 
 export default function DiscoverPage() {
   const discover = useDiscover();
@@ -32,8 +33,12 @@ export default function DiscoverPage() {
   const controls = useAnimation();
   const currentProfile: Suggestions | undefined = discover?.suggestions?.[0];
 
+  const swiping = useRef(false);
+
   // Handle swiping
   const handleSwipe = async (direction: 'left' | 'right') => {
+    if (!currentProfile || swiping.current) return;
+    swiping.current = true;
     try {
       controls.start({
         x: direction === 'left' ? -300 : 300,
@@ -58,9 +63,13 @@ export default function DiscoverPage() {
         }
         return [...nextSuggestions];
       });
-      controls.set({ x: 0, opacity: 1 });
     } catch (err) {
       console.error(err);
+      toast.error(errorMessage(err, 'Could not send your like. Please try again.'));
+    } finally {
+      // The card always comes back into view: the next one, or the same one after an error.
+      controls.set({ x: 0, opacity: 1 });
+      swiping.current = false;
     }
   };
 
@@ -96,7 +105,7 @@ export default function DiscoverPage() {
       transition={{ duration: 0.4 }}
       className="space-y-6 h-[calc(100vh-236px)] flex flex-col justify-start"
     >
-      <div className="text-center mb-8">
+      <div className="text-center mb-3 md:mb-8">
         <h1 className="text-4xl font-bold text-white my-2">Discover</h1>
         <p className="text-purple-200">Swipe or tap to explore profiles</p>
       </div>
@@ -125,7 +134,7 @@ export default function DiscoverPage() {
             <div className="relative bg-white/10 backdrop-blur-lg rounded-3xl overflow-hidden border border-white/20 shadow-2xl">
               {/* Image Section */}
               <div
-                className="relative min-h-96 md:min-h-[500px] cursor-pointer"
+                className="relative min-h-[min(24rem,42vh)] md:min-h-[min(500px,55vh)] cursor-pointer"
                 onClick={handleImageClick}
               >
                 {currentProfile.photos[currentImageIndex] && (
@@ -133,6 +142,7 @@ export default function DiscoverPage() {
                     src={getImageUrl(currentProfile.photos[currentImageIndex].photo_url)}
                     alt={currentProfile.username}
                     fill
+                    draggable={false}
                     className={`object-cover transition-all duration-500 ${
                       showSidebar ? 'brightness-50' : ''
                     }`}
@@ -158,13 +168,14 @@ export default function DiscoverPage() {
             </div>
           </motion.div>
         ) : (
-          <div className="flex items-center justify-center min-h-96 md:min-h-[500px] bg-gray-500/50 rounded-2xl text-white/20 text-md">
-            No suggestions available
+          <div className="flex items-center justify-center min-h-96 md:min-h-[500px] bg-gray-500/50 rounded-2xl text-white/60 text-center px-8">
+            Nobody new around you right now. Try a wider filter or the advanced search.
           </div>
         )}
         {/* Action Buttons */}
-        <div className="flex gap-4 mt-8 justify-center [@media(hover:none)]:hidden">
+        <div className="flex gap-4 mt-4 md:mt-8 justify-center">
           <motion.button
+            aria-label="Pass"
             onClick={() => handleSwipe('left')}
             className="w-16 h-16 rounded-full bg-white/10 border-2 border-white/30 flex items-center justify-center hover:bg-white/20 transition-all"
             whileHover={{ scale: 1.1 }}
@@ -173,6 +184,7 @@ export default function DiscoverPage() {
             <X className="w-8 h-8 text-white" />
           </motion.button>
           <motion.button
+            aria-label="Like"
             onClick={() => handleSwipe('right')}
             className="w-16 h-16 rounded-full bg-gradient-to-r from-purple-500 to-pink-500 flex items-center justify-center hover:shadow-lg hover:shadow-purple-500/50 transition-all"
             whileHover={{ scale: 1.1 }}
@@ -256,7 +268,7 @@ export default function DiscoverPage() {
                       <div className="flex-1 bg-white/10 rounded-full h-3 overflow-hidden">
                         <div 
                           className="h-full bg-gradient-to-r from-purple-400 to-pink-400 rounded-full"
-                          style={{ width: `${Math.min(parseFloat(currentProfile.fame_rating), 100)}%` }}
+                          style={{ width: `${Math.min(parseFloat(currentProfile.fame_rating || '0') * 20, 100)}%` }}
                         />
                       </div>
                       <span className="text-white font-bold">{currentProfile.fame_rating}</span>

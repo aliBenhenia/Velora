@@ -5,14 +5,12 @@ import { motion } from 'framer-motion';
 interface ChatEmptyStateProps {
   isMobile: boolean;
   sidebarOpen: boolean;
-  currentUserId: string;
   onOpenSidebar: () => void;
 }
 
 export const ChatEmptyState: React.FC<ChatEmptyStateProps> = ({
   isMobile,
   sidebarOpen,
-  currentUserId,
   onOpenSidebar,
 }) => {
   return (
@@ -33,9 +31,6 @@ export const ChatEmptyState: React.FC<ChatEmptyStateProps> = ({
           Browse Users
         </motion.button>
       )}
-      <div className="mt-4 text-sm text-white/40 text-center px-4">
-        Current User ID: {currentUserId || "Loading..."}
-      </div>
     </div>
   );
 };

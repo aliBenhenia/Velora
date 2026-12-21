@@ -1,13 +1,15 @@
 export interface User {
   id: string;
   username: string;
-  email: string;
+  email?: string;
   profile_photo?: string;
   is_online: boolean;
   last_seen?: string;
   first_name?: string;
   last_name?: string;
   is_blocked?: boolean;
+  unreadCount?: number;
+  lastMessage?: { content: string; timestamp: string; senderId: string } | null;
 }
 
 export interface Message {

@@ -12,7 +12,7 @@ import { AgeDatePicker } from "@/components/ui/age-date-picker"
 import { motion, AnimatePresence } from "framer-motion"
 import { X, Upload, Check, Heart, UserIcon, MessageSquare, Tag, Camera } from "lucide-react"
 import Image from "next/image"
-import api from "@/lib/api"
+import api, { errorMessage } from "@/lib/api"
 import { format } from "date-fns"
 
 type Gender = "male" | "female" | "non-binary" | "other"
@@ -102,6 +102,12 @@ export default function ProfileCompletePage() {
 
   const handlePhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files || [])
+    e.target.value = "" // lets the same photo be picked again after removing it
+    setError("")
+    if (files.some((file) => !["image/jpeg", "image/png", "image/webp", "image/gif"].includes(file.type))) {
+      setError("Please use JPG, PNG, WebP or GIF photos")
+      return
+    }
     const remainingSlots = 5 - profileData.photos.length
 
     if (files.length > remainingSlots) {
@@ -112,14 +118,8 @@ export default function ProfileCompletePage() {
     const newPhotos = [...profileData.photos, ...files]
     setProfileData({ ...profileData, photos: newPhotos })
 
-    // Create previews
-    files.forEach((file) => {
-      const reader = new FileReader()
-      reader.onloadend = () => {
-        setPhotoPreviews((prev) => [...prev, reader.result as string])
-      }
-      reader.readAsDataURL(file)
-    })
+    // In the same order as the photos, whatever their size
+    setPhotoPreviews((prev) => [...prev, ...files.map((file) => URL.createObjectURL(file))])
   }
 
   const handleRemovePhoto = (index: number) => {
@@ -128,7 +128,10 @@ export default function ProfileCompletePage() {
     setProfileData({
       ...profileData,
       photos: newPhotos,
-      profilePhotoIndex: profileData.profilePhotoIndex === index ? 0 : profileData.profilePhotoIndex,
+      profilePhotoIndex:
+        profileData.profilePhotoIndex === index
+          ? 0
+          : profileData.profilePhotoIndex - (index < profileData.profilePhotoIndex ? 1 : 0),
     })
     setPhotoPreviews(newPreviews)
   }
@@ -168,7 +171,7 @@ export default function ProfileCompletePage() {
         router.push("/discover");
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "An error occurred")
+      setError(errorMessage(err, "An error occurred"))
     } finally {
       setLoading(false)
     }
@@ -199,7 +202,7 @@ export default function ProfileCompletePage() {
         {/* Progress Bar */}
         <div className="mb-8">
           <div className="flex justify-between mb-2">
-            {[1, 2, 3, 4, 5].map((step) => (
+            {[1, 2, 3, 4, 5, 6].map((step) => (
               <div
                 key={step}
                 className={`w-full h-2 mx-1 rounded-full transition-all duration-300 ${step <= currentStep ? "bg-gradient-to-r from-purple-500 to-pink-500" : "bg-white/20"
@@ -469,7 +472,7 @@ export default function ProfileCompletePage() {
                       )}
                       <button
                         onClick={() => handleRemovePhoto(index)}
-                        className="absolute top-2 right-2 bg-red-500 hover:bg-red-600 text-white p-1.5 rounded-full opacity-0 group-hover:opacity-100 transition-all duration-200 shadow-lg"
+                        className="absolute top-2 right-2 bg-red-500 hover:bg-red-600 text-white p-1.5 rounded-full opacity-100 md:opacity-0 md:group-hover:opacity-100 transition-all duration-200 shadow-lg"
                       >
                         <X className="w-4 h-4" />
                       </button>

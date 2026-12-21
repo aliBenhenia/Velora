@@ -13,7 +13,7 @@ It provides **user registration, intelligent matching, real-time chat, and notif
 | Layer              | Technology     | Purpose                                |
 | ------------------ | -------------- | -------------------------------------- |
 | Frontend           | **Next.js**    | Modern SSR/CSR React application       |
-| Backend            | **Express.js** | REST API + Socket.IO real-time layer   |
+| Backend            | **Express.js** | REST API + WebSocket real-time layer   |
 | Database           | **PostgreSQL** | Users, chats, matches data storage     |
 | Proxy / Deployment | **Nginx**      | Reverse proxy, SSL, production routing |
 
@@ -25,7 +25,7 @@ Velora is designed as a **modular full-stack system**:
 
 * Frontend communicates via centralized API layer
 * Backend follows **MVC architecture**
-* Real-time communication handled via **Socket.IO**
+* Real-time communication handled via **WebSockets** and Postgres `LISTEN/NOTIFY`
 * Nginx manages routing and production traffic
 
 ---
@@ -261,4 +261,23 @@ Built with ❤️ using **Next.js, Express.js, PostgreSQL, and Nginx**
 
 ---
 
+---
 
+## 🚀 Deployment (free, on Vercel)
+
+`vercel.json` deploys the frontend and the backend as two services on one address, so cookies and
+the chat connection need no extra setup.
+
+1. Import the repository in Vercel (keep the root directory as it is).
+2. Add a free Neon Postgres from the project's *Storage* tab. It sets `DATABASE_URL` by itself.
+3. Deploy. The tables and the labelled demo profiles are created on the first request.
+4. Optional: `MAIL_USER` + `MAIL_PASS` (a Gmail app password) turn on email verification and password
+   reset. `GOOGLE_CLIENT_ID` + `GOOGLE_CLIENT_SECRET` turn on Google sign-in
+   (redirect address: `https://<your-site>/google/callback`).
+
+Check it with `GET /api/health`. API tests, against a throwaway database:
+
+```bash
+cd backend && pnpm build && DATABASE_URL=... node dist/server.js &
+API_A=http://localhost:5000 pnpm test
+```

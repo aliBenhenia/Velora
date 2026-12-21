@@ -14,6 +14,7 @@ import {
 } from "@/components/ui/select";
 import { useDiscover } from "@/contexts/discover-context";
 import { useRef, useEffect } from "react";
+import Link from "next/link";
 
 const FilterPopup = () => {
   const discover = useDiscover();
@@ -44,6 +45,7 @@ const FilterPopup = () => {
       <Button
         variant="outline"
         size="icon"
+        aria-label="Filters"
         className="bg-white/10 border border-white/20 hover:bg-white/20 transition-all backdrop-blur-lg rounded-full w-10 h-10"
         onClick={() => discover.setShowPopup(!discover.showPopup)}
       >
@@ -60,8 +62,15 @@ const FilterPopup = () => {
             className="absolute top-12 right-0 z-50 w-80"
           >
             <div className="bg-black/80 backdrop-blur-3xl border border-white/20 rounded-2xl shadow-2xl overflow-hidden">
-              <div className="p-4 border-b border-white/10">
+              <div className="p-4 border-b border-white/10 flex items-center justify-between">
                 <h2 className="text-lg font-semibold text-white">Filter Profiles</h2>
+                <Link
+                  href="/search"
+                  onClick={() => discover.setShowPopup(false)}
+                  className="text-sm text-purple-300 hover:text-white"
+                >
+                  Advanced search
+                </Link>
               </div>
 
               <div className="p-5 space-y-6">

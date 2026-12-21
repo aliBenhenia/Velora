@@ -1,416 +1,147 @@
-import { Photos } from "../../database/entities/photos.entity.js";
-import { User } from "../../database/entities/users.entity.js";
-import { isUserOnline, sendRealTimeMessage } from "../config/websocket.js";
-import { pool } from '../config/config.js';
 import type { Request, Response } from 'express';
-import {
-  getAllUsersExcept,
-  userExists,
-  saveMessage,
-  markMessagesAsRead,
-  createNotification,
-  getMessagesPaginated
-} from "../models/chatModel.js";
+import { User } from '../../database/entities/users.entity.js';
+import { demoReply } from '../../database/demo.js';
+import { pool } from '../config/config.js';
+import { isUserOnline, publish } from '../config/realtime.js';
+import { canChat, getConversations, getMessagesPaginated, markMessagesAsRead, saveMessage } from '../models/chatModel.js';
+import { createAndSendNotification } from '../utils/notificationHelper.js';
 
-interface AuthRequest {
-  user?: { data: { id: number; username?: string; email?: string } };
-  params: any;
-  query: any;
-  body: any;
-  protocol: any;
-  get: any;
-}
+const MAX_MESSAGE_LENGTH = 2000;
 
-// ✅ Get current user info
-async function getCurrentUser(req: any, res: any): Promise<void> {
-  try {
-    const currentUserId = extractUserIdFromJWT(req.user);
-
-    if (!currentUserId) {
-      res.status(400).json({
-        success: false,
-        error: "No user ID found in token" 
-      });
-      return;
-    }
-
-    const ret = await User.select(['id', 'username', 'email', 'created_at']).where('id', currentUserId).run();
-    const user = ret.rows[0];
-
-    if (!user) {
-      res.status(404).json({
-        success: false,
-        error: "User not found" 
-      });
-      return;
-    }
-
-    res.json({ 
-      success: true,
-      user: {
-        id: user.id,
-        username: user.username,
-        email: user.email,
-        is_online: isUserOnline(user.id.toString())
-      }
-    });
-    
-  } catch (error: unknown) {
-    console.error("❌ Error in getCurrentUser:", error);
-    const errorMsg = error instanceof Error ? error.message : String(error);
-    res.status(500).json({ 
-      success: false,
-      error: "Failed to fetch current user: " + errorMsg 
-    });
-  }
-}
-
-// ✅ Get all users that current user can chat with
-async function getChatUsers(req: any, res: any): Promise<void | Response> {
-  try {
-    const currentUserId = extractUserIdFromJWT(req.user);
-    
-    if (!currentUserId) {
-      return res.status(400).json({ 
-        success: false,
-        error: "No user ID found in token" 
-      });
-    }
-
-    const users = await getAllUsersExcept(currentUserId);
-    
-    // Get profile pictures for all users in parallel
-    const usersWithPhotos = await Promise.all(
-      users.map(async (user: any) => {
-        try {
-          // Get profile picture for this user
-          // SELECT photo_url FROM photos WHERE user_id = $1 AND is_profile_picture = true
-          const profilePicResult = await Photos.select(['photo_url'])
-            .where('user_id', user.id)
-            .where('is_profile_picture', true)
-            .run();
-          
-          let profile_photo = null;
-          
-          // Check if user has a profile picture
-          if (profilePicResult && profilePicResult.rows && profilePicResult.rows.length > 0) {
-            const photoUrl = profilePicResult.rows[0].photo_url;
-            
-            // Convert to absolute URL if needed
-            if (photoUrl) {
-              // If it's already an absolute URL, use as-is
-              if (photoUrl.startsWith('http://') || photoUrl.startsWith('https://')) {
-                profile_photo = photoUrl;
-              } 
-              // If it's a relative path starting with /
-              else if (photoUrl.startsWith('/')) {
-                // Get base URL from environment or request
-                const baseUrl = process.env.NEXT_PUBLIC_BASE_URL || `${req.protocol}://${req.get('host')}`;
-                profile_photo = `${baseUrl}${photoUrl}`;
-              }
-              // If it's just a filename
-              else {
-                const baseUrl = process.env.NEXT_PUBLIC_BASE_URL || `${req.protocol}://${req.get('host')}`;
-                profile_photo = `${baseUrl}/uploads/${photoUrl}`;
-              }
-            }
-          }
-          
-          return {
-            id: user.id,
-            username: user.username,
-            email: user.email,
-            profile_photo: profile_photo, // Now with actual photo URL or null
-            last_seen: null, // You might want to get this from profiles table
-            is_online: isUserOnline(user.id.toString()),
-            last_message: null,
-            unread_count: 0,
-            is_connected: false,
-            is_blocked: user.is_blocked || false,
-          };
-          
-        } catch (photoError: unknown) {
-          console.error(`Error fetching profile picture for user ${user.id}:`, photoError);
-          // Return user without profile photo on error
-          return {
-            id: user.id,
-            username: user.username,
-            email: user.email,
-            profile_photo: null,
-            last_seen: null,
-            is_online: isUserOnline(user.id.toString()),
-            last_message: null,
-            unread_count: 0,
-            is_connected: false,
-            is_blocked: user.is_blocked || false,
-          };
-        }
-      })
-    );
-    
-    res.json({ 
-      success: true,
-      users: usersWithPhotos,
-      currentUserId
-    });
-    
-  } catch (error: unknown) {
-    console.error("❌ Error in getChatUsers:", error);
-    const errorMsg = error instanceof Error ? error.message : String(error);
-    res.status(500).json({ 
-      success: false,
-      error: "Failed to fetch users: " + errorMsg 
-    });
-  }
-}
-
-// ✅ Get chat messages between current user and receiver
-// ✅ Get chat messages between current user and receiver with pagination
-async function getChat(req: any, res: any): Promise<void | Response> {
-  try {
-    const { receiverId } = req.params;
-    const { cursor, limit = 20 } = req.query;
-    const currentUserId = extractUserIdFromJWT(req.user);
-
-    console.log("🟡 getChat - currentUserId:", currentUserId, "receiverId:", receiverId, "cursor:", cursor);
-
-    if (!currentUserId) {
-        return res.status(400).json({ error: "No user ID found in token" });
-    }
-
-    const numReceiverId = parseInt(receiverId);
-    const numCurrentUserId = parseInt(currentUserId.toString());
-
-    const actualSenderId = numCurrentUserId;
-    const actualReceiverId = numReceiverId;
-
-    const senderExists = await userExists(actualSenderId);
-    const receiverExists = await userExists(actualReceiverId);
-    
-    if (!senderExists || !receiverExists) {
-      return res.status(404).json({ error: "One or both users do not exist" });
-    }
-
-    // Check for blocks
-    const blockCheck = await pool.query(
-      'SELECT 1 FROM blocks WHERE (blocker_user_id = $1 AND blocked_user_id = $2) OR (blocker_user_id = $2 AND blocked_user_id = $1)',
-      [actualSenderId, actualReceiverId]
-    );
-    if (blockCheck.rows.length > 0) {
-      return res.status(403).json({ error: "Forbidden: Access denied due to block" });
-    }
-
-    // Verify users are matched (mutual likes)
-    const matchCheck = await pool.query(
-      `SELECT 1 FROM likes l1 
-       INNER JOIN likes l2 ON l1.liker_user_id = l2.liked_user_id 
-       AND l1.liked_user_id = l2.liker_user_id 
-       WHERE l1.liker_user_id = $1 AND l1.liked_user_id = $2`,
-      [actualSenderId, actualReceiverId]
-    );
-    if (matchCheck.rows.length === 0) {
-      return res.status(403).json({ error: "NOT_MATCHED", message: "You must match with this user to view chat history" });
-    }
-
-    const { messages, hasMore, nextCursor, totalMessages } = await getMessagesPaginated(
-      actualSenderId, 
-      actualReceiverId, 
-      cursor as any, 
-      parseInt(limit as string)
-    );
-    
-    console.log("🟡 Messages found:", messages.length, "Has more:", hasMore);
-    
-    const response = {
-      messages,
-      currentUserId: actualSenderId.toString(),
-      realTime: {
-        senderOnline: isUserOnline(actualSenderId.toString()),
-        receiverOnline: isUserOnline(actualReceiverId.toString()),
-        supportsWebSocket: true
-      },
-      pagination: {
-        hasMore,
-        nextCursor: hasMore ? nextCursor : null,
-        totalMessages
-      }
-    };
-    
-    res.status(200).json(response);
-  } catch (err: unknown) {
-    console.error("❌ Error getting chat:", err);
-    res.status(500).json({ error: "Internal server error" });
-  }
-}
-
-// ✅ Send a message from current user to receiver
-async function sendMessage(req: any, res: any): Promise<void | Response> {
-  try {
-    const { receiverId } = req.params;
-    const { content } = req.body;
-    const currentUserId = extractUserIdFromJWT(req.user);
-
-    console.log("🟡 sendMessage - currentUserId:", currentUserId, "receiverId:", receiverId);
-
-    if (!currentUserId) {
-        return res.status(400).json({ error: "No user ID found in token" });
-    }
-
-    const numReceiverId = parseInt(receiverId);
-    const numCurrentUserId = parseInt(currentUserId.toString());
-
-    const actualSenderId = numCurrentUserId;
-    const actualReceiverId = numReceiverId;
-
-    if (!content || !content.trim()) {
-      return res.status(400).json({ error: "Message cannot be empty" });
-    }
-
-    const senderExists = await userExists(actualSenderId);
-    const receiverExists = await userExists(actualReceiverId);
-    
-    if (!senderExists || !receiverExists) {
-      return res.status(404).json({ error: "One or both users do not exist" });
-    }
-
-    const blockCheck = await pool.query(
-      'SELECT 1 FROM blocks WHERE (blocker_user_id = $1 AND blocked_user_id = $2) OR (blocker_user_id = $2 AND blocked_user_id = $1)',
-      [actualSenderId, actualReceiverId]
-    );
-    if (blockCheck.rows.length > 0) {
-      return res.status(403).json({ error: "Forbidden: Cannot send message due to block" });
-    }
-
-    const matchCheck = await pool.query(
-      `SELECT 1 FROM likes l1 
-       INNER JOIN likes l2 ON l1.liker_user_id = l2.liked_user_id 
-       AND l1.liked_user_id = l2.liker_user_id 
-       WHERE l1.liker_user_id = $1 AND l1.liked_user_id = $2`,
-      [actualSenderId, actualReceiverId]
-    );
-    if (matchCheck.rows.length === 0) {
-      return res.status(403).json({ error: "NOT_MATCHED", message: "You must match with this user to send messages" });
-    }
-
-    const message = await saveMessage(actualSenderId, actualReceiverId, content);
-    console.log("🟡 Message saved:", message);
-
-    await createNotification(actualReceiverId, actualSenderId);
-
-    // ✅ FIXED: Send WebSocket message in correct format
-    const realTimeMessage = {
-      type: 'chat_message',
-      data: { // ✅ FIXED: Wrap in data property to match frontend expectation
-        messageId: `msg_${message.id}`,
-        senderId: actualSenderId.toString(),
-        receiverId: actualReceiverId.toString(),
-        content: message.content,
-        timestamp: message.timestamp,
-        databaseId: message.id,
-        read: false,
-        type: 'chat_message'
-      }
-    };
-
-    console.log("🟡 Sending real-time message:", realTimeMessage);
-    
-    const sentRealtime = sendRealTimeMessage(actualReceiverId.toString(), realTimeMessage);
-    console.log("🟡 Real-time delivery:", sentRealtime ? "SUCCESS" : "FAILED - user offline");
-
-    res.status(201).json({
-      ...message,
-      deliveredRealtime: sentRealtime
-    });
-  } catch (err: unknown) {
-    console.error("❌ Error sending message:", err);
-    res.status(500).json({ error: "Internal server error" });
-  }
-}
-
-// ✅ Mark messages as read from a specific sender
-async function markAsRead(req: any, res: any): Promise<void | Response> {
-  try {
-    const { senderId } = req.params;
-    const currentUserId = extractUserIdFromJWT(req.user);
-
-    console.log("🟡 markAsRead - currentUserId:", currentUserId, "senderId:", senderId);
-
-    if (!currentUserId) {
-        return res.status(400).json({ error: "No user ID found in token" });
-    }
-
-    const numSenderId = parseInt(senderId);
-    const numCurrentUserId = parseInt(currentUserId.toString());
-
-    const actualSenderId = numSenderId;
-    const actualReceiverId = numCurrentUserId;
-
-    const senderExists = await userExists(actualSenderId);
-    const receiverExists = await userExists(actualReceiverId);
-    
-    if (!senderExists || !receiverExists) {
-      return res.status(404).json({ error: "One or both users do not exist" });
-    }
-
-    await markMessagesAsRead(actualSenderId, actualReceiverId);
-
-    res.status(200).json({ 
-      success: true,
-      notifiedRealtime: isUserOnline(actualSenderId.toString())
-    });
-  } catch (err: unknown) {
-    console.error("❌ Error marking messages as read:", err);
-    res.status(500).json({ error: "Internal server error" });
-  }
-}
-
-// ✅ Get online status of a user
-async function getOnlineStatus(req: any, res: any): Promise<void> {
-  try {
-    const { userId } = req.params;
-    
-    const online = isUserOnline(userId as string);
-    
-    res.json({ 
-      success: true,
-      userId: userId as string,
-      online 
-    });
-    
-  } catch (error: unknown) {
-    console.error("❌ Error getting online status:", error);
-    res.status(500).json({ 
-      success: false,
-      error: "Failed to get online status" 
-    });
-  }
-}
-
-// ✅ HELPER FUNCTIONS
-
-function extractUserIdFromJWT(userData: any): number | string | null {
-  if (userData?.data?.id) {
-    return userData.data.id;
-  }
-  if (userData?.id) {
-    return userData.id;
-  }
-  if (userData?.user?.id) {
-    return userData.user.id;
-  }
-  if (userData?.userId) {
-    return userData.userId;
-  }
-  
-  console.log("❌ Could not extract user ID from JWT:", userData);
-  return null;
-}
-
-export {
-  getCurrentUser,
-  getChatUsers,
-  getChat,
-  sendMessage,
-  markAsRead,
-  getOnlineStatus
+const parseId = (value: unknown) => {
+  const id = Number(value);
+  return Number.isInteger(id) && id > 0 && id < 2 ** 31 ? id : null;
 };
+
+const fail = (res: Response, error: unknown, what: string) => {
+  console.error(`${what}:`, error);
+  res.status(500).json({ success: false, error: 'Internal server error' });
+};
+
+const refuse = (res: Response, reason: string) => {
+  if (reason === 'missing') return res.status(404).json({ error: 'User not found' });
+  if (reason === 'blocked') return res.status(403).json({ error: 'BLOCKED', message: 'You can not message this user' });
+  return res.status(403).json({ error: 'NOT_MATCHED', message: 'You must match with this user to chat' });
+};
+
+export async function getCurrentUser(req: Request, res: Response) {
+  try {
+    const ret = await User.select(['id', 'username', 'email']).where('id', req.user.data.id).run();
+    const user = ret!.rows[0];
+    if (!user) return res.status(404).json({ success: false, error: 'User not found' });
+    res.json({ success: true, user: { ...user, is_online: true } });
+  } catch (error) {
+    fail(res, error, 'getCurrentUser');
+  }
+}
+
+export async function getChatUsers(req: Request, res: Response) {
+  try {
+    const currentUserId = req.user.data.id;
+    res.json({ success: true, users: await getConversations(currentUserId), currentUserId });
+  } catch (error) {
+    fail(res, error, 'getChatUsers');
+  }
+}
+
+export async function getChat(req: Request, res: Response) {
+  try {
+    const me = req.user.data.id;
+    const other = parseId(req.params.receiverId);
+    if (!other) return res.status(400).json({ error: 'Invalid user' });
+
+    const allowed = await canChat(me, other);
+    if (allowed !== 'ok') return refuse(res, allowed);
+
+    const limit = Math.min(Math.max(Number(req.query.limit) || 20, 1), 50);
+    const { messages, hasMore, nextCursor, totalMessages } = await getMessagesPaginated(
+      me, other, parseId(req.query.cursor), limit
+    );
+    res.json({
+      messages,
+      currentUserId: String(me),
+      realTime: { senderOnline: true, receiverOnline: await isUserOnline(other), supportsWebSocket: true },
+      pagination: { hasMore, nextCursor, totalMessages },
+    });
+  } catch (error) {
+    fail(res, error, 'getChat');
+  }
+}
+
+const announce = async (message: Awaited<ReturnType<typeof saveMessage>>) => {
+  const event = {
+    type: 'chat_message',
+    messageId: String(message.id),
+    databaseId: String(message.id),
+    senderId: String(message.senderId),
+    receiverId: String(message.receiverId),
+    content: message.content,
+    timestamp: message.timestamp,
+    read: false,
+  };
+  // The sender gets it as well, so that their other tabs and devices stay in step.
+  await Promise.all([publish(event.receiverId, event), publish(event.senderId, event)]);
+};
+
+export async function sendMessage(req: Request, res: Response) {
+  try {
+    const me = Number(req.user.data.id);
+    const other = parseId(req.params.receiverId);
+    if (!other) return res.status(400).json({ error: 'Invalid user' });
+
+    const content = typeof req.body.content === 'string' ? req.body.content.trim() : '';
+    if (!content) return res.status(400).json({ error: 'Message cannot be empty' });
+    if (content.length > MAX_MESSAGE_LENGTH)
+      return res.status(400).json({ error: `Message is too long (max ${MAX_MESSAGE_LENGTH} characters)` });
+
+    const allowed = await canChat(me, other);
+    if (allowed !== 'ok') return refuse(res, allowed);
+
+    const message = await saveMessage(me, other, content);
+    await announce(message);
+    await createAndSendNotification(other, 'message', me).catch((error) => console.error('Notification failed:', error));
+    await answerForDemo(me, other).catch((error) => console.error('Demo reply failed:', error));
+
+    res.status(201).json(message);
+  } catch (error) {
+    fail(res, error, 'sendMessage');
+  }
+}
+
+/** Demo profiles read the message and answer that they are demos. */
+async function answerForDemo(memberId: number, demoId: number) {
+  const { rows } = await pool.query(
+    `SELECT is_demo, (SELECT COUNT(*)::int FROM messages WHERE sender_user_id = $1 AND receiver_user_id = $2) AS sent
+     FROM users WHERE id = $1`,
+    [demoId, memberId]
+  );
+  if (!rows[0]?.is_demo) return;
+  await markMessagesAsRead(memberId, demoId);
+  await publish(memberId, { type: 'messages_read', readerId: String(demoId) });
+  await announce(await saveMessage(demoId, memberId, demoReply(rows[0].sent)));
+}
+
+export async function markAsRead(req: Request, res: Response) {
+  try {
+    const me = req.user.data.id;
+    const sender = parseId(req.params.senderId);
+    if (!sender) return res.status(400).json({ error: 'Invalid user' });
+
+    if ((await markMessagesAsRead(sender, me)) > 0) {
+      await publish(sender, { type: 'messages_read', readerId: String(me) });
+    }
+    res.json({ success: true });
+  } catch (error) {
+    fail(res, error, 'markAsRead');
+  }
+}
+
+export async function getOnlineStatus(req: Request, res: Response) {
+  try {
+    const userId = parseId(req.params.userId);
+    if (!userId) return res.status(400).json({ error: 'Invalid user' });
+    res.json({ success: true, userId: String(userId), online: await isUserOnline(userId) });
+  } catch (error) {
+    fail(res, error, 'getOnlineStatus');
+  }
+}

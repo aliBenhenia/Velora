@@ -1,19 +1,11 @@
 import { Request, Response } from 'express';
-import { pool } from '../config/config.js';
+import { pool, withTransaction } from '../config/config.js';
 import {
   searchSuggestions,
   getProfileDataforMatches,
   getAllMatches,
 } from '../models/matchModel.js';
-import { createAndSendNotification } from '../utils/notificationHelper.js';
-
-export const notificationTypes = {
-  LIKE: 'like',
-  MATCH: 'match',
-  UNLIKE: 'unlike',
-  VIEW: 'view',
-  MESSAGE: 'message',
-};
+import { createAndSendNotification, notificationTypes } from '../utils/notificationHelper.js';
 
 // suggestions list
 export const getSuggestions = async (req: Request, res: Response) => {
@@ -28,6 +20,8 @@ export const getSuggestions = async (req: Request, res: Response) => {
       maxAge,
       minFame,
       maxFame,
+      city,
+      tags,
     } = req.query;
 
     const currentUserQuery = await getProfileDataforMatches(userId);
@@ -44,6 +38,8 @@ export const getSuggestions = async (req: Request, res: Response) => {
       maxDistance: parseInt(maxDistance as string),
       limit: parseInt(limit as string),
       offset: parseInt(offset as string),
+      city: typeof city === 'string' ? city.trim() : undefined,
+      tags: typeof tags === 'string' && tags ? tags.split(',').map((tag) => tag.trim().toLowerCase()) : undefined,
     });
 
     res.json({
@@ -67,7 +63,15 @@ export const getSuggestions = async (req: Request, res: Response) => {
   }
 };
 
-// ================================================================================================================================================================================================================================================================================================================================================
+/** 0 to 5, the range that the filters on the site offer. */
+const updateFame = (client: { query: (sql: string, params: unknown[]) => Promise<unknown> }, userId: number) =>
+  client.query(
+    `UPDATE profiles SET fame_rating = LEAST(5,
+       (SELECT COUNT(*) * 0.5 FROM likes WHERE liked_user_id = $1) +
+       (SELECT COUNT(DISTINCT viewer_user_id) * 0.1 FROM profile_views WHERE viewed_user_id = $1))
+     WHERE user_id = $1 AND NOT (SELECT is_demo FROM users WHERE id = $1)`,
+    [userId]
+  );
 
 export const likeUser = async (req: Request, res: Response) => {
   try {
@@ -106,7 +110,7 @@ export const likeUser = async (req: Request, res: Response) => {
     // Check if liked user exists and is not blocked
     const likedUserCheck = await pool.query(
       `
-      SELECT u.id, u.username
+      SELECT u.id, u.username, u.is_demo
       FROM users u
       WHERE u.id = $1
         AND NOT EXISTS(SELECT 1 FROM blocks WHERE blocker_user_id = $1 AND blocked_user_id = $2)
@@ -119,65 +123,37 @@ export const likeUser = async (req: Request, res: Response) => {
       return res.status(404).json({ error: 'User not found or blocked' });
     }
 
-    await pool.query('BEGIN');
+    const isDemo = likedUserCheck.rows[0].is_demo;
+    const outcome = await withTransaction(async (client) => {
+      const inserted = await client.query(
+        'INSERT INTO likes (liker_user_id, liked_user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING RETURNING id',
+        [likerId, likedId]
+      );
+      if (!inserted.rowCount) return null;
 
-    // Check if already liked
-    const existingLike = await pool.query(
-      'SELECT id FROM likes WHERE liker_user_id = $1 AND liked_user_id = $2',
-      [likerId, likedId]
-    );
+      // Demo profiles like everyone back, so that matching and chat can be tried alone.
+      if (isDemo) {
+        await client.query(
+          'INSERT INTO likes (liker_user_id, liked_user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING',
+          [likedId, likerId]
+        );
+        await updateFame(client, likerId);
+      }
+      await updateFame(client, likedId);
+      const mutual = await client.query(
+        'SELECT 1 FROM likes WHERE liker_user_id = $1 AND liked_user_id = $2', [likedId, likerId]
+      );
+      return { isMatch: Boolean(mutual.rowCount) };
+    });
+    if (!outcome) return res.status(400).json({ error: 'You already liked this user' });
+    const { isMatch } = outcome;
 
-    if (existingLike.rowCount && existingLike.rowCount > 0) {
-      await pool.query('ROLLBACK');
-      return res.status(400).json({ error: 'You already liked this user' });
-    }
-
-    // Insert the like
-    await pool.query(
-      'INSERT INTO likes (liker_user_id, liked_user_id) VALUES ($1, $2)',
-      [likerId, likedId]
-    );
-
-    // Check if it's a mutual like (match)
-    const mutualLike = await pool.query(
-      'SELECT id FROM likes WHERE liker_user_id = $1 AND liked_user_id = $2',
-      [likedId, likerId]
-    );
-
-    const isMatch = mutualLike.rowCount && mutualLike.rowCount > 0;
-
-    // Create notification for the liked user
-    await createAndSendNotification(likedId, notificationTypes.LIKE, likerId);
-
-    // If it's a match, create match notifications for both users
     if (isMatch) {
-      await createAndSendNotification(
-        likerId,
-        notificationTypes.MATCH,
-        likedId
-      );
-
-      await createAndSendNotification(
-        likedId,
-        notificationTypes.MATCH,
-        likerId
-      );
+      await createAndSendNotification(likerId, notificationTypes.MATCH, likedId);
+      await createAndSendNotification(likedId, notificationTypes.MATCH, likerId);
+    } else {
+      await createAndSendNotification(likedId, notificationTypes.LIKE, likerId);
     }
-
-    // Update fame rating for the liked user
-    await pool.query(
-      `UPDATE profiles 
-       SET fame_rating = (
-         SELECT COUNT(*) * 0.5 + 
-                (SELECT COUNT(DISTINCT viewer_user_id) FROM profile_views WHERE viewed_user_id = $1) * 0.1
-         FROM likes 
-         WHERE liked_user_id = $1
-       )
-       WHERE user_id = $1`,
-      [likedId]
-    );
-
-    await pool.query('COMMIT');
 
     res.status(201).json({
       message: isMatch ? "It's a match!" : 'Like sent successfully',
@@ -188,7 +164,6 @@ export const likeUser = async (req: Request, res: Response) => {
       },
     });
   } catch (error) {
-    await pool.query('ROLLBACK');
     console.error('Like user error:', error);
     res.status(500).json({ error: 'Failed to like user' });
   }
@@ -214,52 +189,26 @@ export const unlikeUser = async (req: Request, res: Response) => {
       return res.status(400).json({ error: 'Cannot unlike yourself' });
     }
 
-    await pool.query('BEGIN');
-
-    const likeCheck = await pool.query(
-      'SELECT id FROM likes WHERE liker_user_id = $1 AND liked_user_id = $2',
-      [unlikerId, unlikedId]
-    );
-
-    if (likeCheck.rowCount === 0) {
-      await pool.query('ROLLBACK');
-      return res.status(404).json({ error: 'Like not found' });
-    }
-
-    const wasMatch = await pool.query(
-      'SELECT id FROM likes WHERE liker_user_id = $1 AND liked_user_id = $2',
-      [unlikedId, unlikerId]
-    );
-
-    await pool.query(
-      'DELETE FROM likes WHERE liker_user_id = $1 AND liked_user_id = $2',
-      [unlikerId, unlikedId]
-    );
-
-    if (wasMatch.rowCount && wasMatch.rowCount > 0) {
-      await createAndSendNotification(unlikedId, notificationTypes.UNLIKE, unlikerId);
-    }
-
-    await pool.query(
-      `UPDATE profiles
-       SET fame_rating = (
-         SELECT COUNT(*) * 0.5 +
-                (SELECT COUNT(DISTINCT viewer_user_id) FROM profile_views WHERE viewed_user_id = $1) * 0.1
-         FROM likes
-         WHERE liked_user_id = $1
-       )
-       WHERE user_id = $1`,
-      [unlikedId]
-    );
-
-    await pool.query('COMMIT');
+    const outcome = await withTransaction(async (client) => {
+      const removed = await client.query(
+        'DELETE FROM likes WHERE liker_user_id = $1 AND liked_user_id = $2 RETURNING id', [unlikerId, unlikedId]
+      );
+      if (!removed.rowCount) return null;
+      const mutual = await client.query(
+        'SELECT 1 FROM likes WHERE liker_user_id = $1 AND liked_user_id = $2', [unlikedId, unlikerId]
+      );
+      await updateFame(client, unlikedId);
+      return { wasMatch: Boolean(mutual.rowCount) };
+    });
+    if (!outcome) return res.status(404).json({ error: 'Like not found' });
+    const { wasMatch } = outcome;
+    if (wasMatch) await createAndSendNotification(unlikedId, notificationTypes.UNLIKE, unlikerId);
 
     res.json({
       message: 'Successfully unliked',
-      wasMatch: wasMatch.rowCount && wasMatch.rowCount > 0,
+      wasMatch,
     });
   } catch (error) {
-    await pool.query('ROLLBACK');
     console.error('Unlike user error:', error);
     res.status(500).json({ error: 'Failed to unlike user' });
   }

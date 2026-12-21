@@ -1,9 +1,9 @@
 import type { Request, Response } from 'express';
 import { reverseGeocode } from '../utils/geocode.js';
-import { pool } from '../config/config.js';
-import fs from 'fs';
-import path from 'path';
-import JWT from '../middlewares/authMiddleware.js';
+import { pool, withTransaction } from '../config/config.js';
+import { ONLINE_WINDOW } from '../config/realtime.js';
+import { InvalidPhoto, deletePhotoFile, savePhotoFile } from '../utils/photoStore.js';
+import { startSession } from '../utils/session.js';
 
 interface AuthRequest {
   user?: { data: { id: number; username?: string; email?: string } };
@@ -26,10 +26,55 @@ const isValidAge = (birthDateStr: string) => {
   return age >= MIN_AGE;
 };
 import { getMatchesCount } from '../models/matchModel.js';
-import { createAndSendNotification } from '../utils/notificationHelper.js';
-import { notificationTypes } from './matchingController.js';
+import { createAndSendNotification, notificationTypes } from '../utils/notificationHelper.js';
 import { Likes, User, Tags, UserTags, ProfileViews, Profiles, Photos } from '../../database/entities/index.js';
 import { Raw } from '../../database/raw.js';
+
+const GENDERS = ['male', 'female', 'non-binary', 'other'];
+const MAX_PHOTOS = 5;
+
+const toDatabasePreference = (value: unknown) =>
+  value === 'men' ? 'male' : value === 'women' ? 'female' : 'both';
+
+const onlineNow = async (userId: any) =>
+  Boolean((await pool.query(
+    `SELECT 1 FROM ws_presence WHERE user_id = $1 AND last_seen > NOW() - ${ONLINE_WINDOW} LIMIT 1`, [userId]
+  )).rowCount);
+
+/** About 10 km. Other members never get someone's exact position. */
+const blur = (coordinate: any) => (coordinate == null ? null : Number(coordinate).toFixed(1));
+
+/** Tags arrive as a JSON list. Returns clean names, or null when the value is not a list. */
+const parseTags = (value: unknown): string[] | null => {
+  try {
+    const list = typeof value === 'string' ? JSON.parse(value) : value;
+    if (!Array.isArray(list)) return null;
+    const names = list
+      .filter((tag) => typeof tag === 'string' && tag.trim())
+      .map((tag: string) => (tag.trim().startsWith('#') ? tag.trim() : `#${tag.trim()}`).slice(0, 31));
+    return [...new Set(names)].slice(0, 20);
+  } catch {
+    return null;
+  }
+};
+
+const setTags = async (userId: any, names: string[]) => {
+  await pool.query('DELETE FROM user_tags WHERE user_id = $1', [userId]);
+  for (const name of names) {
+    await pool.query(
+      `WITH t AS (INSERT INTO tags (name) VALUES ($2) ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name RETURNING id)
+       INSERT INTO user_tags (user_id, tag_id) SELECT $1, id FROM t ON CONFLICT DO NOTHING`,
+      [userId, name]
+    );
+  }
+};
+
+const fail = (res: any, err: unknown, what: string) => {
+  if (err instanceof InvalidPhoto) return res.status(400).json({ error: err.message });
+  console.error(`${what}:`, err);
+  return res.status(500).json({ error: 'Internal server error' });
+};
+
 /**
  * Retrieves the complete user profile including personal information, photos, and tags
  * @param {Object} req - Express request object containing user authentication data
@@ -71,6 +116,7 @@ export const getProfile = async (req: any, res: any): Promise<void | Response> =
       first_name: user.first_name,
       last_name: user.last_name,
       username: user.username,
+      email_confirmed: Boolean(user.email_confirmed),
       email: user.email,
       biography: profile.biography,
       birth_date: profile.birth_date,
@@ -78,7 +124,7 @@ export const getProfile = async (req: any, res: any): Promise<void | Response> =
       country: profile.country,
       fame_rating: profile.fame_rating,
       gender: profile.gender,
-      is_online: profile.is_online,
+      is_online: await onlineNow(user.id),
       last_seen: profile.last_seen,
       latitude: profile.latitude,
       longitude: profile.longitude,
@@ -95,7 +141,7 @@ export const getProfile = async (req: any, res: any): Promise<void | Response> =
         views,
         likes,
         matches,
-        messages: 5,
+        messages: await pool.query('SELECT COUNT(*)::int AS n FROM messages WHERE receiver_user_id = $1', [userId]).then((r) => r.rows[0].n),
       },
     });
   } catch (err: unknown) {
@@ -142,13 +188,12 @@ export const getProfileUser = async (req: any, res: any): Promise<void | Respons
           iBlocked,
           theyBlocked,
           username: user.username,
+      email_confirmed: Boolean(user.email_confirmed),
         });
       }
     }
 
     if (viewerId && viewerId !== viewedId) {
-      await createAndSendNotification(viewedId, notificationTypes.VIEW, viewerId);
-
       const lastviewscount = await ProfileViews.select(['viewed_at'])
         .where('viewer_user_id', viewerId).where('viewed_user_id', viewedId)
         .where('viewed_at', new Raw(`NOW() - INTERVAL '24 hours'`), '>')
@@ -159,6 +204,8 @@ export const getProfileUser = async (req: any, res: any): Promise<void | Respons
           viewed_user_id: viewedId,
           viewed_at: new Raw('NOW()'),
         }).run();
+        // Once a day per visitor, not on every refresh.
+        await createAndSendNotification(viewedId, notificationTypes.VIEW, viewerId);
       }
     }
 
@@ -185,16 +232,17 @@ export const getProfileUser = async (req: any, res: any): Promise<void | Respons
       first_name: user.first_name,
       last_name: user.last_name,
       username: user.username,
+      email_confirmed: Boolean(user.email_confirmed),
       biography: profile.biography,
       birth_date: profile.birth_date,
       city: profile.city,
       country: profile.country,
       fame_rating: profile.fame_rating,
       gender: profile.gender,
-      is_online: profile.is_online,
+      is_online: await onlineNow(user.id),
       last_seen: profile.last_seen,
-      latitude: profile.latitude,
-      longitude: profile.longitude,
+      latitude: blur(profile.latitude),
+      longitude: blur(profile.longitude),
       sexual_preference:
         profile.sexual_preference === 'male'
           ? 'men'
@@ -272,24 +320,19 @@ export const updateProfile = async (req: any, res: any): Promise<void | Response
     if (req.body.first_name) userUpdates.first_name = req.body.first_name;
     if (req.body.last_name) userUpdates.last_name = req.body.last_name;
 
-    // Validate and update email if provided
-    if (req.body.email) {
-      const emailResult = await User.select(['*']).where('email', req.body.email.toLowerCase()).run();
-      if (emailResult.rowCount > 0 && emailResult.rows[0].id !== userId) {
-        return res.status(400).json({ error: 'Email already in use' });
-      }
-      userUpdates.email = req.body.email;
-      // update flag is_verified to false when email is changed
-      userUpdates.is_verified = false;
+    // The address itself changes through /api/email-update, which checks that it belongs to the user.
+    // This form always sends the current one along, so only a different value matters here.
+    const before = await User.select(['*']).where('id', userId).run().then((r) => r!.rows[0]);
+    if (req.body.email && String(req.body.email).trim().toLowerCase() !== before.email.toLowerCase()) {
+      return res.status(400).json({ error: 'Change your email address on the account settings page' });
     }
-
     // Validate and update username if provided
     if (req.body.username) {
-      const usernameResult = await User.select(['*']).where('username', req.body.username).run();
-      if (
-        usernameResult.rows.length > 0 &&
-        usernameResult.rows[0].id !== userId
-      ) {
+      if (!/^[a-zA-Z0-9_]{3,30}$/.test(req.body.username)) {
+        return res.status(400).json({ error: 'Username must be 3 to 30 letters, numbers or underscores' });
+      }
+      const usernameResult = await pool.query('SELECT id FROM users WHERE LOWER(username) = LOWER($1)', [req.body.username]);
+      if (usernameResult.rows.some((row) => row.id !== userId)) {
         return res.status(400).json({ error: 'Username already taken' });
       }
       userUpdates.username = req.body.username;
@@ -302,18 +345,13 @@ export const updateProfile = async (req: any, res: any): Promise<void | Response
 
     // Prepare updates for profile-specific information
     const profileUpdates: any = {};
-    if (req.body.gender) profileUpdates.gender = req.body.gender;
+    if (GENDERS.includes(req.body.gender)) profileUpdates.gender = req.body.gender;
 
     // Map user-friendly sexual preference values to database format
     if (req.body.sexual_preference) {
-      profileUpdates.sexual_preference =
-        req.body.sexual_preference === 'men'
-          ? 'male'
-          : req.body.sexual_preference === 'women'
-            ? 'female'
-            : 'both';
+      profileUpdates.sexual_preference = toDatabasePreference(req.body.sexual_preference);
     }
-    if (req.body.biography && req.body.biography.length <= 150) profileUpdates.biography = req.body.biography;
+    if (typeof req.body.biography === 'string') profileUpdates.biography = req.body.biography.slice(0, 150);
     if (req.body.latitude) profileUpdates.latitude = req.body.latitude;
     if (req.body.longitude) profileUpdates.longitude = req.body.longitude;
 
@@ -344,44 +382,9 @@ export const updateProfile = async (req: any, res: any): Promise<void | Response
 
     // Handle user interests/tags update
     if (req.body.interests) {
-      const interests = JSON.parse(req.body.interests);
-
-      // Remove all existing user tags
-      await pool.query('DELETE FROM user_tags WHERE user_id = $1', [userId]);
-
-      // Process each interest tag
-      for (const tagName of interests) {
-        const ref = await Tags.select(['*']).where('name', tagName).run();
-        let tag = ref.rows[0];
-        // Create new tag if it doesn't exist
-        if (!tag) {
-          const now = new Date();
-          const ret = await Tags.insert({ name: tagName, created_at: now }).returning(['*']).run();
-          tag = ret.rows[0];
-        }
-        // Associate user with the tag
-        await UserTags.insert({ user_id: userId, tag_id: tag.id }).run();
-      }
-    }
-
-    // Handle photo uploads
-    if (req.files && (req.files as any[]).length > 0) {
-      for (const file of (req.files as any[])) {
-        const photoPath = `/uploads/${file.filename}`;
-        const photoIndex = parseInt(file.fieldname.replace('photo', ''));
-        const existedPhoto = await Photos.select(['*'])
-          .where('photo_url', photoPath)
-          .run().then(result => result.rowCount > 0);
-
-        // Only create new photo if it doesn't already exist
-        if (!existedPhoto) {
-          await Photos.insert({
-            user_id: userId,
-            photo_url: photoPath,
-            is_profile_picture: photoIndex === parseInt(req.body.profilePhotoIndex as string),
-          }).returning(['*']).run();
-        }
-      }
+      const interests = parseTags(req.body.interests);
+      if (!interests) return res.status(400).json({ error: 'Interests must be a list' });
+      await setTags(userId, interests);
     }
 
     // Fetch updated data to return to client
@@ -392,12 +395,14 @@ export const updateProfile = async (req: any, res: any): Promise<void | Response
     const photos = await Photos.select(['*']).where('user_id', userId).run().then(result => result.rows);
     const userResult = await User.select(['*']).where('id', userId).run();
     const user = userResult.rows[0];
+    startSession(res, user); // the username is part of the session
 
     res.status(200).json({
       id: userId,
       first_name: user.first_name,
       last_name: user.last_name,
       username: user.username,
+      email_confirmed: Boolean(user.email_confirmed),
       email: user.email,
       gender: updatedProfile.gender,
       // Map database values back to user-friendly format
@@ -413,20 +418,16 @@ export const updateProfile = async (req: any, res: any): Promise<void | Response
       country: updatedProfile.country,
       photos: photos,
       tags: tags,
+      fame_rating: updatedProfile.fame_rating,
+      latitude: updatedProfile.latitude,
+      longitude: updatedProfile.longitude,
       position: {
         latitude: updatedProfile.latitude,
         longitude: updatedProfile.longitude,
       },
-      stats: {
-        views: updatedProfile.views,
-        likes: updatedProfile.likes,
-        matches: updatedProfile.matches,
-        messages: updatedProfile.messages,
-      },
     });
     } catch (err: unknown) {
-      console.error('Error updating profile:', err);
-      res.status(400).json({ error: 'Internal server error' });
+      fail(res, err, 'Error updating profile');
     }
   };
 
@@ -446,52 +447,15 @@ export const updateProfile = async (req: any, res: any): Promise<void | Response
         return res.status(400).json({ error: 'No file uploaded' });
       }
 
-      const photoPath = `/uploads/${req.file.filename}`;
-
-      // Check if photo already exists in the system
-      const existedPhoto = await Photos.select(['*'])
-        .where('photo_url', photoPath)
-        .run().then(result => result.rowCount > 0);
-      if (existedPhoto) {
-        return res.status(400).json({ error: 'Photo already exists' });
-      }
-
-      // Retrieve current profile picture to clean up old file
-      const oldProfile = await Photos.select(['photo_url'])
-        .where('user_id', userId)
-        .where('is_profile_picture', true)
-        .run();
-
-      if (oldProfile.rows.length > 0) {
-        const oldPhotoPath = path.join(
-          process.cwd(),
-          (oldProfile.rows[0] as any).photo_url
-        );
-
-        // Remove old profile picture file from server
-        if (fs.existsSync(oldPhotoPath)) {
-          fs.unlinkSync(oldPhotoPath);
-        }
-      }
-
-      // Remove old profile picture from database
-      const isprofilePhotoExists = await Photos.select(['*']).where('user_id', userId).where('is_profile_picture', true).run().then(result => result.rowCount > 0);
-      if (isprofilePhotoExists) {
-        await Photos.delete().where('user_id', userId).where('is_profile_picture', true).run();
-      }
-
-
-      // Create new profile picture record
-      await Photos.insert({
-        user_id: userId,
-        photo_url: photoPath,
-        is_profile_picture: true,
-      }).returning(['*']).run();
+      const old = await pool.query('SELECT photo_url FROM photos WHERE user_id = $1 AND is_profile_picture', [userId]);
+      const photoPath = await savePhotoFile(req.file.buffer);
+      await pool.query('DELETE FROM photos WHERE user_id = $1 AND is_profile_picture', [userId]);
+      await pool.query('INSERT INTO photos (user_id, photo_url, is_profile_picture) VALUES ($1, $2, TRUE)', [userId, photoPath]);
+      for (const row of old.rows) await deletePhotoFile(row.photo_url);
 
       res.status(200).json({ message: 'Profile picture updated successfully' });
     } catch (err: unknown) {
-      console.error('Error updating profile picture:', err);
-      res.status(500).json({ error: 'Internal server error' });
+      fail(res, err, 'Error updating profile picture');
     }
   };
 
@@ -506,32 +470,15 @@ export const updateProfile = async (req: any, res: any): Promise<void | Response
       const userId = req.user?.data.id;
       if (!userId) return res.status(401).json({ error: 'Unauthorized' });
 
-      // Retrieve current profile picture
-      const oldProfile = await Photos.select(['photo_url'])
-        .where('user_id', userId)
-        .where('is_profile_picture', true)
-        .run();
-      if (oldProfile.rows.length === 0) {
-        return res.status(404).json({ error: 'No profile picture to delete' });
-      }
-
-      const oldPhotoPath = path.join(process.cwd(), (oldProfile.rows[0] as any).photo_url);
-
-      // Remove profile picture file from server
-      if (fs.existsSync(oldPhotoPath)) {
-        fs.unlinkSync(oldPhotoPath);
-      }
-
-      // Remove profile picture record from database
-      const isprofilePhotoExists = await Photos.select(['*']).where('user_id', userId).where('is_profile_picture', true).run().then(result => result.rowCount > 0);
-      if (isprofilePhotoExists) {
-        await Photos.delete().where('user_id', userId).where('is_profile_picture', true).run();
-      }
+      const removed = await pool.query(
+        'DELETE FROM photos WHERE user_id = $1 AND is_profile_picture RETURNING photo_url', [userId]
+      );
+      if (!removed.rowCount) return res.status(404).json({ error: 'No profile picture to delete' });
+      for (const row of removed.rows) await deletePhotoFile(row.photo_url);
 
       res.status(200).json({ message: 'Profile picture deleted successfully' });
     } catch (err: unknown) {
-      console.error('Error deleting profile picture:', err);
-      res.status(500).json({ error: 'Internal server error' });
+      fail(res, err, 'Error deleting profile picture');
     }
   };
 
@@ -551,27 +498,16 @@ export const updateProfile = async (req: any, res: any): Promise<void | Response
         return res.status(400).json({ error: 'No file uploaded' });
       }
 
-      const photoPath = `/uploads/${req.file.filename}`;
-
-      // Check if photo already exists in the system
-      const existedPhoto = await Photos.select(['*'])
-        .where('photo_url', photoPath)
-        .run().then(result => result.rowCount > 0);
-      if (existedPhoto) {
-        return res.status(400).json({ error: 'Photo already exists' });
+      const count = await pool.query('SELECT COUNT(*)::int AS n FROM photos WHERE user_id = $1', [userId]);
+      if (count.rows[0].n >= MAX_PHOTOS) {
+        return res.status(400).json({ error: `You can have up to ${MAX_PHOTOS} photos` });
       }
-
-      // Create new gallery photo record
-      await Photos.insert({
-        user_id: userId,
-        photo_url: photoPath,
-        is_profile_picture: false,
-      }).returning(['*']).run();
+      const photoPath = await savePhotoFile(req.file.buffer);
+      await pool.query('INSERT INTO photos (user_id, photo_url, is_profile_picture) VALUES ($1, $2, FALSE)', [userId, photoPath]);
 
       res.status(200).json({ message: 'Gallery picture added successfully' });
     } catch (err: unknown) {
-      console.error('Error adding gallery picture:', err);
-      res.status(500).json({ error: 'Internal server error' });
+      fail(res, err, 'Error adding gallery picture');
     }
   };
 
@@ -587,30 +523,16 @@ export const updateProfile = async (req: any, res: any): Promise<void | Response
       if (!userId) return res.status(401).json({ error: 'Unauthorized' });
       const photoId = req.params.pictureId;
 
-      // Retrieve the photo to verify ownership and existence
-      const photoResult = await Photos.select(['photo_url'])
-        .where('id', photoId)
-        .where('user_id', userId)
-        .where('is_profile_picture', false)
-        .run().then(result => result.rows[0]);
-      if (!photoResult) {
-        return res.status(404).json({ error: 'Gallery picture not found' });
-      }
-
-      const photoPath = path.join(process.cwd(), (photoResult as any).photo_url);
-
-      // Remove photo file from server if it exists
-      if (fs.existsSync(photoPath)) {
-        fs.unlinkSync(photoPath);
-      }
-
-      // Remove photo record from database
-      await Photos.delete().where('id', photoId).run();
+      const removed = await pool.query(
+        'DELETE FROM photos WHERE id = $1 AND user_id = $2 AND NOT is_profile_picture RETURNING photo_url',
+        [Number(photoId) || 0, userId]
+      );
+      if (!removed.rowCount) return res.status(404).json({ error: 'Gallery picture not found' });
+      await deletePhotoFile(removed.rows[0].photo_url);
 
       res.status(200).json({ message: 'Gallery picture deleted successfully' });
     } catch (err: unknown) {
-      console.error('Error deleting gallery picture:', err);
-      res.status(500).json({ error: 'Internal server error' });
+      fail(res, err, 'Error deleting gallery picture');
     }
   };
 
@@ -620,128 +542,62 @@ export const updateProfile = async (req: any, res: any): Promise<void | Response
    * @param {Object} res - Express response object to clear cookie and send success message
    * @returns {Object} JSON response confirming logout
    */
-  export const logoutController = (req: any, res: any): void => {
-    const isProduction = process.env.NODE_ENV === 'production';
-
-    const cookieOptions = {
-      httpOnly: true,
-      secure: isProduction,
-      sameSite: (isProduction ? 'strict' : 'lax') as 'strict' | 'lax',
-      path: '/',
-    };
-
-    // Clear the JWT authentication cookie
-    res.clearCookie('token', cookieOptions);
-
-    // Clear the refresh token cookie
-    res.clearCookie('refreshToken', cookieOptions);
-
-    res.status(200).json({ message: 'Logged out successfully' });
-  };
 
   /**
    * Completes user profile setup with initial data, tags, and photos
-   * @param {Object} req - Express request object containing profile data and files
-   * @param {Object} res - Express response object to send success/error message
-   * @returns {Object} JSON response indicating success or error
    */
   export const completeProfile = async (req: any, res: any): Promise<void | Response> => {
+    const saved: string[] = [];
     try {
-      const userTokenData = req.user?.data;
-      if (!userTokenData) return res.status(401).json({ error: 'Unauthorized' });
+      const userId = req.user?.data?.id;
+      if (!userId) return res.status(401).json({ error: 'Unauthorized' });
 
-      // Validate age
-      if (req.body.birth_date) {
-        if (!isValidAge(req.body.birth_date)) {
-          return res.status(400).json({
-            error: `You must be at least ${MIN_AGE} years old`,
-          });
+      const { gender, sexualPreference, birth_date, biography = '', profilePhotoIndex } = req.body;
+      const interests = parseTags(req.body.interests);
+      const files: any[] = req.files ?? [];
+
+      if (!GENDERS.includes(gender)) return res.status(400).json({ error: 'Please choose your gender' });
+      if (!['men', 'women', 'both'].includes(sexualPreference))
+        return res.status(400).json({ error: 'Please choose who you are interested in' });
+      if (!birth_date || Number.isNaN(Date.parse(birth_date)))
+        return res.status(400).json({ error: 'Please enter your birth date' });
+      if (!isValidAge(birth_date))
+        return res.status(400).json({ error: `You must be at least ${MIN_AGE} years old` });
+      if (!interests) return res.status(400).json({ error: 'Interests must be a list' });
+      if (files.length < 1 || files.length > MAX_PHOTOS)
+        return res.status(400).json({ error: `Please add 1 to ${MAX_PHOTOS} photos` });
+
+      const existing = await pool.query('SELECT 1 FROM profiles WHERE user_id = $1', [userId]);
+      if (existing.rowCount) return res.status(403).json({ error: 'Profile already created' });
+
+      for (const file of files) saved.push(await savePhotoFile(file.buffer));
+      const wanted = files.findIndex((file) => file.fieldname === `photo${parseInt(profilePhotoIndex)}`);
+      const main = Math.max(wanted, 0);
+
+      // All or nothing, so that a failure half way can simply be tried again.
+      const user = await withTransaction(async (client) => {
+        await client.query(
+          `INSERT INTO profiles (user_id, gender, sexual_preference, biography, birth_date) VALUES ($1, $2, $3, $4, $5)`,
+          [userId, gender, toDatabasePreference(sexualPreference), String(biography).slice(0, 150), birth_date]
+        );
+        for (const [index, url] of saved.entries()) {
+          await client.query(
+            'INSERT INTO photos (user_id, photo_url, is_profile_picture) VALUES ($1, $2, $3)',
+            [userId, url, index === main]
+          );
         }
-      }
-
-      // Check if profile already exists
-      const isProfileExisted = await Profiles.select(['*']).where('user_id', userTokenData.id).run().then(result => result.rowCount > 0);
-      if (isProfileExisted) {
-        return res.status(403).json({
-          error: 'Profile already created',
-        });
-      }
-
-      await Profiles.insert({
-        user_id: userTokenData.id,
-        gender: req.body.gender,
-        sexual_preference:
-          req.body.sexualPreference === 'men' ? 'male' : 'female',
-        biography: req.body.biography,
-        birth_date: req.body.birth_date,
-      }).run();
-
-      // Process and create user interest tags
-      const interests = JSON.parse(req.body.interests);
-      for (const tag of interests) {
-        let existingTag = await Tags.select(['*']).where('name', tag).run().then(result => result.rows[0]);
-        const now = new Date(Date.now());
-
-        // Create new tag if it doesn't exist
-        if (!existingTag) {
-          const ret = await Tags.insert({ name: tag, created_at: now })
-            .returning(['*']).run();
-          existingTag = ret.rows[0];
-        }
-        // Check if user-tag association already exists
-        const UserTagExisted = await UserTags.select(['*'])
-          .where('user_id', userTokenData.id).where('tag_id', (existingTag as any).id)
-          .run().then(result => result.rows[0]);
-        if (!UserTagExisted) {
-          await UserTags.insert({
-            user_id: userTokenData.id,
-            tag_id: (existingTag as any).id,
-          }).run();
-        }
-      }
-
-      // Handle profile photo uploads
-      if (req.files && (req.files as any[]).length > 0) {
-        for (const file of (req.files as any[])) {
-          const photoPath = `/uploads/${file.filename}`;
-          const photoIndex = parseInt(file.fieldname.replace('photo', ''));
-
-          const existedPhoto = await Photos.select(['*'])
-            .where('photo_url', photoPath)
-            .run().then(result => result.rowCount > 0);
-          if (!existedPhoto) {
-            await Photos.insert({
-              user_id: userTokenData.id,
-              photo_url: photoPath,
-              is_profile_picture:
-                photoIndex === parseInt(req.body.profilePhotoIndex as string),
-            }).returning(['*']).run();
-          }
-        }
-      }
-
-      // Mark profile as completed in user record
-      await User.update({ completed_profile: true }).where('id', userTokenData.id).run();
-      (userTokenData as any).completed_profile = true;
-
-      const token = JWT.createJWToken({
-        sessionData: userTokenData,
-        maxAge: '2 days',
+        const { rows } = await client.query(
+          'UPDATE users SET completed_profile = TRUE WHERE id = $1 RETURNING *', [userId]
+        );
+        return rows[0];
       });
-      res.cookie('token', token, {
-        httpOnly: true,
-        secure: process.env.NODE_ENV === 'production',
-        sameSite: 'lax',
-      });
+      await setTags(userId, interests);
 
-      res.status(200).json({
-        message: 'profile completed',
-        username: userTokenData.username,
-      });
+      startSession(res, user);
+      res.status(200).json({ message: 'profile completed', username: user.username });
     } catch (err: unknown) {
-      res.status(500).json({
-        err: 'Internal server error',
-      });
+      for (const url of saved) await deletePhotoFile(url).catch(() => undefined);
+      fail(res, err, 'Error completing profile');
     }
   };
 
@@ -849,25 +705,9 @@ export const updateProfile = async (req: any, res: any): Promise<void | Response
     try {
       const userId = req.user?.data.id;
       if (!userId) return res.status(401).json({ error: 'Unauthorized' });
-      const { tags } = req.body; // Array of tag names
-
-      if (!Array.isArray(tags)) {
-        return res.status(400).json({ error: 'Tags must be an array' });
-      }
-
-      // Remove all existing user tags
-      await pool.query('DELETE FROM user_tags WHERE user_id = $1', [userId]);
-
-      // Add new tags
-      for (const tagName of tags) {
-        const ref = await Tags.select(['*']).where('name', tagName).run();
-        let tag = ref.rows[0];
-        if (!tag) {
-          const ret = await Tags.insert({ name: tagName, created_at: new Date() }).returning(['*']).run();
-          tag = ret.rows[0];
-        }
-        await UserTags.insert({ user_id: userId, tag_id: (tag as any).id }).run();
-      }
+      const tags = parseTags(req.body.tags);
+      if (!tags) return res.status(400).json({ error: 'Tags must be an array' });
+      await setTags(userId, tags);
 
       // Return updated tags
       const updatedTags = await UserTags.select(['t.id', 't.name']).from('user_tags ut')
@@ -911,7 +751,10 @@ export const updateProfile = async (req: any, res: any): Promise<void | Response
     const userId = req.user?.data.id;
     if (!userId) return res.status(401).json({ error: 'Unauthorized' });
 
-    if (latitude == null || longitude == null) {
+    if (
+      latitude == null || longitude == null ||
+      !(Math.abs(Number(latitude)) <= 90) || !(Math.abs(Number(longitude)) <= 180)
+    ) {
       return res
         .status(400)
         .json({ message: 'Latitude and longitude are required' });
@@ -926,8 +769,6 @@ export const updateProfile = async (req: any, res: any): Promise<void | Response
       } catch (geoError) {
         console.warn(`Reverse geocode failed for (${latitude}, ${longitude}):`, geoError);
       }
-
-      console.log(`Updating location for user ${userId}: (${latitude}, ${longitude})`);
       
       const updateData: any = {
         latitude: latitude,
@@ -940,7 +781,6 @@ export const updateProfile = async (req: any, res: any): Promise<void | Response
 
       const updatedUser = await Profiles.update(updateData).where('user_id', userId).returning(['*'])
         .run().then(result => result.rows[0]);
-      console.log('Location updated successfully:', updatedUser);
       res
         .status(200)
         .json({ message: 'Location updated successfully', user: updatedUser });

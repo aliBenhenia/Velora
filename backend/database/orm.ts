@@ -1,4 +1,4 @@
-import { Pool, QueryResult } from "pg";
+import type { QueryResult } from "pg";
 import {
     ColumnAttributes,
     ColumnReference,
@@ -7,7 +7,7 @@ import {
     SQLFunction,
     TableConstraints
 } from "./define_types.js";
-import config from '../utils/config.js'
+import { pool } from '../src/config/config.js';
 import format from 'pg-format';
 
 const sqlFunctions = ["CURRENT_TIMESTAMP", "NOW()"] as const;
@@ -15,6 +15,8 @@ const sqlFunctions = ["CURRENT_TIMESTAMP", "NOW()"] as const;
 const defaultToSQL = (value: DefaultValue): string => {
     if (value === null)
         return "DEFAULT NULL";
+    if (typeof value === "number")
+        return `DEFAULT ${value}`;
     if (typeof value === "boolean")
         return value ? 'DEFAULT TRUE' : 'DEFAULT FALSE';
     if (typeof value === 'string' && !sqlFunctions.includes(value as SQLFunction))
@@ -45,7 +47,7 @@ const getQueryAtt = (colName: string, colAtt: ColumnAttributes) => {
     if (colAtt.unique) parts.push('UNIQUE');
     if (colAtt.notNull) parts.push('NOT NULL');
 
-    if (colAtt.default || typeof colAtt.default == 'boolean')
+    if (colAtt.default !== undefined)
         parts.push(defaultToSQL(colAtt.default));
 
     if (colAtt.references) parts.push(referenceToSQL(colAtt.references));
@@ -77,15 +79,7 @@ class ORM {
     private connection;
 
     constructor() {
-        const data = {
-            user: config.db_user,
-            host: config.db_host,
-            database: config.db_name,
-            password: config.db_pwd,
-            port: config.db_port,
-        }
-
-        this.connection = new Pool(data);
+        this.connection = pool;
     }
 
     // Function to define a model for a table in the database

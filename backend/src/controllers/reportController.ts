@@ -10,7 +10,7 @@ export const reportController = {
       const reporterId = req.user.data.id;
 
       const { userId } = req.params;
-      const { reason } = req.body;
+      const reason = String(req.body.reason ?? '').slice(0, 500);
 
       // Validate
       if (!reason) {
@@ -70,7 +70,8 @@ export const reportController = {
   async getUserReports(req: Request, res: Response) {
     try {
       const { userId } = req.params;
-      const reports = Reports.select(['*']).where('reported_user_id', userId).orderBy('created_at', 'DESC').run().then(result => result.rows);
+      // Only the caller's own reports: there is no admin role in this app.
+      const reports = await Reports.select(['*']).where('reported_user_id', userId).where('reporter_user_id', req.user.data.id).orderBy('created_at', 'DESC').run().then(result => result.rows);
       res.json(reports);
     } catch (error) {
       console.error('Error fetching reports:', error);

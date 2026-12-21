@@ -67,7 +67,7 @@ export const NotificationsProvider = ({
   const [notifications, setNotifications] = useState<Notification[]>([]);
 
   // Get WebSocket context for registering handlers
-  const { registerHandler } = useWebSocket();
+  const { registerHandler, isConnected } = useWebSocket();
 
   // ✅ Handle incoming notification from WebSocket
   const handleNotification = useCallback((message: NotificationWrapper) => {
@@ -85,7 +85,8 @@ export const NotificationsProvider = ({
     };
 
     setNotifications((prev) => [newNotification, ...prev]);
-    toast(msg);
+    // The chat shows its own message with a preview.
+    if (type !== "message") toast(msg);
     
     if (type === "match") {
       window.dispatchEvent(new Event('refresh_matches'));
@@ -103,7 +104,6 @@ export const NotificationsProvider = ({
   // ✅ Fetch notifications from your API
   const fetchNotifications = async () => {
     try {
-      setLoading(true);
       const res = await api.post("/notifications");
       setNotifications(res.data || []);
     } catch (err) {
@@ -126,9 +126,10 @@ export const NotificationsProvider = ({
     }
   };
 
+  // On load, and again after the live connection was down.
   useEffect(() => {
     fetchNotifications();
-  }, []);
+  }, [isConnected]);
 
   // ==== Memoized value ====
   const value = useMemo(

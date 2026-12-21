@@ -25,7 +25,7 @@ export const validatePasswordMiddleware = (req: any, res: Response, next: NextFu
 
   if (!validation.isValid) {
     return res.status(400).json({
-      error: 'Password does not meet security requirements',
+      error: validation.errors[0],
       details: validation.errors,
     });
   }
@@ -89,7 +89,9 @@ export const validateRegistrationMiddleware = (req: Request, res: Response, next
     });
   }
 
-  if (!/^[a-zA-Z\s'-]+$/.test(firstName) || !/^[a-zA-Z\s'-]+$/.test(lastName)) {
+  // \p{L} covers every alphabet: Léa, محمد, O'Brien
+  const nameRegex = /^[\p{L}\p{M}\s'’-]+$/u;
+  if (!nameRegex.test(firstName) || !nameRegex.test(lastName)) {
     return res.status(400).json({ 
       error: 'Names can only contain letters, spaces, hyphens, and apostrophes' 
     });
@@ -104,6 +106,9 @@ export const validateRegistrationMiddleware = (req: Request, res: Response, next
 export const validateLoginMiddleware = (req: Request, res: Response, next: NextFunction) => {
   const { username, password } = req.body;
 
+  if (typeof username !== 'string' || typeof password !== 'string') {
+    return res.status(400).json({ error: 'Username and password are required' });
+  }
   if (!username || !password) {
     return res.status(400).json({ 
       error: 'Username and password are required' 

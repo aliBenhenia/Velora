@@ -4,14 +4,14 @@ import React, { useEffect, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { X, User, ShieldOff, Loader, Calendar as CalendarIcon } from "lucide-react";
 import Image from "next/image";
-import api from "@/lib/api";
+import api, { errorMessage } from "@/lib/api";
 import { useGlobal, FormUpdateUser } from "@/contexts/globalcontext";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { Textarea } from "@/components/ui/textarea";
 import { DatePicker } from "@/components/ui/date-picker";
 
-const BASE_URL = process.env.NEXT_PUBLIC_BASE_URL || "http://localhost:5000";
+const BASE_URL = process.env.NEXT_PUBLIC_BASE_URL ?? '';
 
 interface BlockedUser {
   id: number;
@@ -176,12 +176,14 @@ export default function SettingsPanel({ isOpen, onClose }: SettingsPanelProps) {
     }
 
     try {
+      const renamed = formData.username && formData.username !== user?.username;
       await updateProfile(formData);
       toast.success("Profile updated successfully!");
       onClose();
+      if (renamed) router.replace(`/profile/${formData.username}`);
     } catch (err) {
       console.error(err);
-      toast.error("Failed to update profile");
+      toast.error(errorMessage(err, "Failed to update profile"));
     }
   };
 

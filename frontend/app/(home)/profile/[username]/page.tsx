@@ -24,7 +24,7 @@ import SettingsPanel from "@/components/profile/SettingsPanel";
 import { useWebSocket } from "@/contexts/WebSocketContext";
 
 const BACKEND_URL =
-  process.env.NEXT_PUBLIC_BASE_URL || "http://localhost:5000";
+  process.env.NEXT_PUBLIC_BASE_URL ?? '';
 
 type BlockStatus = {
   iBlocked: boolean;
@@ -125,6 +125,7 @@ export default function ProfilePage() {
   const [onlineStatus, setOnlineStatus] = useState<"online" | "offline">("offline");
   const [lastSeen, setLastSeen] = useState<string | null>(null);
   const [blockStatus, setBlockStatus] = useState<BlockStatus | null>(null);
+  const [notFound, setNotFound] = useState(false);
   const [blockedUsername, setBlockedUsername] = useState<string | null>(null);
 
   const { registerHandler, send, isConnected, onlineUsers, userStatuses } = useWebSocket();
@@ -149,6 +150,8 @@ export default function ProfilePage() {
               theyBlocked: err.response.data.theyBlocked,
             });
             setBlockedUsername(err.response.data.username);
+          } else {
+            setNotFound(true);
           }
         });
     }
@@ -249,6 +252,12 @@ export default function ProfilePage() {
       toast.error("Failed to block user");
     }
   };
+
+  if (notFound && !currentProfile) {
+    return (
+      <div className="h-full flex items-center justify-center text-white/60">This profile does not exist.</div>
+    );
+  }
 
   if (loading || (!currentProfile && !blockStatus)) {
     return <ProfileLoading variant={loading ? "skeleton" : "spinner"} />;

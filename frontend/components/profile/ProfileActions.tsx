@@ -2,7 +2,7 @@
 
 import { motion } from "framer-motion";
 import { Heart, HeartCrack, MessageCircle, Flag, ThumbsDown, ThumbsUp, Sparkles } from "lucide-react";
-import api from "@/lib/api";
+import api, { errorMessage } from "@/lib/api";
 import { useState, useEffect } from "react";
 import { toast } from "sonner";
 import { useRouter } from "next/navigation";
@@ -71,7 +71,7 @@ export default function ProfileActions({ isCurrentUser, username, userId }: Prof
             }
         } catch (err) {
             console.error("Error liking user:", err);
-            toast.error("Failed to like user");
+            toast.error(errorMessage(err, "Failed to like user"));
         } finally {
             setIsLikeActionPending(false);
         }

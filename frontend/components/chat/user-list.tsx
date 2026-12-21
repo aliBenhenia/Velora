@@ -1,4 +1,5 @@
-import { User } from "@/types/chat.types";
+import { ConversationMeta, User } from "@/types/chat.types";
+import { useUserStatus } from "@/contexts/WebSocketContext";
 import { Users } from "lucide-react";
 import Image from "next/image";
 import { motion } from 'framer-motion';
@@ -8,9 +9,13 @@ interface UserItemProps {
   user: User;
   isSelected: boolean;
   onSelect: () => void;
+  meta?: ConversationMeta;
+  currentUserId?: string;
 }
 
-export const UserItem: React.FC<UserItemProps> = memo(({ user, isSelected, onSelect }) => {
+export const UserItem: React.FC<UserItemProps> = memo(({ user, isSelected, onSelect, meta, currentUserId }) => {
+  const { isOnline } = useUserStatus(user.id);
+  const last = meta?.lastMessage;
   return (
     <motion.div
       whileHover={{ scale: 1.02 }}
@@ -37,21 +42,26 @@ export const UserItem: React.FC<UserItemProps> = memo(({ user, isSelected, onSel
               user.username.charAt(0).toUpperCase()
             )}
           </div>
-          {/* <div className={`absolute -bottom-1 -right-1 w-4 h-4 rounded-full border-2 border-white ${user.is_online ? 'bg-green-400' : 'bg-gray-400'
-            }`} /> */}
+          {isOnline && (
+            <span
+              className="absolute bottom-0 right-0 w-3.5 h-3.5 rounded-full border-2 border-black bg-green-500"
+              aria-label="Online"
+            />
+          )}
         </div>
 
         <div className="flex-1 min-w-0">
           <div className="flex items-center justify-between">
             <h3 className="text-white font-semibold truncate">{user.username}</h3>
-            {/* {!user.is_online && (
-              <span className="text-xs text-white/60 flex items-center">
-                <Clock className="w-3 h-3 inline mr-1" />
-                Offline
+            {Boolean(meta?.unreadCount) && (
+              <span className="ml-2 min-w-5 h-5 px-1.5 rounded-full bg-pink-500 text-white text-xs font-semibold flex items-center justify-center">
+                {meta!.unreadCount > 99 ? '99+' : meta!.unreadCount}
               </span>
-            )} */}
+            )}
           </div>
-          <p className="text-white/60 text-sm truncate">{user.email}</p>
+          <p className={`text-sm truncate ${meta?.unreadCount ? 'text-white' : 'text-white/60'}`}>
+            {last ? `${last.senderId === currentUserId ? 'You: ' : ''}${last.content}` : 'Say hello 👋'}
+          </p>
         </div>
       </div>
     </motion.div>
@@ -65,19 +75,20 @@ interface UserListProps {
   selectedUserId: string | null;
   searchTerm: string;
   onSelectUser: (userId: string) => void;
+  conversationMeta: Record<string, ConversationMeta>;
+  currentUserId: string;
 }
 
-export const UserList: React.FC<UserListProps> = ({ users, selectedUserId, searchTerm, onSelectUser }) => {
+export const UserList: React.FC<UserListProps> = ({ users, selectedUserId, searchTerm, onSelectUser, conversationMeta, currentUserId }) => {
   const filteredUsers = users.filter(user =>
-    user.username.toLowerCase().includes(searchTerm.toLowerCase()) ||
-    user.email.toLowerCase().includes(searchTerm.toLowerCase())
+    `${user.username} ${user.first_name ?? ''} ${user.last_name ?? ''}`.toLowerCase().includes(searchTerm.toLowerCase())
   );
 
   if (filteredUsers.length === 0) {
     return (
       <div className="p-8 text-center text-white/60">
         <Users className="w-12 h-12 mx-auto mb-4 opacity-50" />
-        <p>No users found</p>
+        <p>{users.length === 0 ? 'No matches yet. Like someone in Discover to start chatting.' : 'No users found'}</p>
       </div>
     );
   }
@@ -90,6 +101,8 @@ export const UserList: React.FC<UserListProps> = ({ users, selectedUserId, searc
           user={user}
           isSelected={selectedUserId === user.id}
           onSelect={() => onSelectUser(user.id)}
+          meta={conversationMeta[user.id]}
+          currentUserId={currentUserId}
         />
       ))}
     </>

@@ -1,39 +1,21 @@
 import type { NextConfig } from 'next';
 
+// In production the host sends /api, /uploads and /ws to the backend (see vercel.json and nginx).
+// `next dev` has nothing in front of it, so it forwards them itself.
+const backend = process.env.BACKEND_ORIGIN || 'http://localhost:5000';
+
 const nextConfig: NextConfig = {
   transpilePackages: ['date-fns'],
-  async rewrites() {
-    return [
-      {
-        source: '/uploads/:path*',
-        destination: 'http://backend:5000/uploads/:path*',
-      },
-    ];
-  },
   images: {
-    remotePatterns: [
-      {
-        protocol: 'https',
-        hostname: 'images.unsplash.com',
-      },
-      {
-        protocol: 'https',
-        hostname: 'flagcdn.com',
-        pathname: '/**',
-      },
-      {
-        protocol: 'http',
-        hostname: 'localhost',
-        port: '5000',
-        pathname: '/uploads/**',
-      },
-      {
-        protocol: 'http',
-        hostname: 'backend',
-        port: '5000',
-        pathname: '/uploads/**',
-      },
-    ],
+    // Photos are already resized in the browser before upload.
+    unoptimized: true,
+  },
+  async rewrites() {
+    if (process.env.VERCEL) return [];
+    return ['/api/:path*', '/uploads/:path*', '/google/callback'].map((source) => ({
+      source,
+      destination: `${backend}${source}`,
+    }));
   },
 };
 

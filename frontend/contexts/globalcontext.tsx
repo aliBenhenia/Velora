@@ -33,6 +33,7 @@ export interface User {
   fame_rating?: string;
   stats: Stats;
   is_blocked?: boolean;
+  email_confirmed?: boolean;
 };
 
 export interface FormUpdateUser {
@@ -119,10 +120,7 @@ export const GlobalProvider = ({ children }: { children: ReactNode }) => {
 
     try {
       const res = await api.put<User>("/profile/update", formdata);
-      setUser(res.data);
-
-    } catch (err: unknown) {
-      console.error("Profile update failed:", err);
+      setUser((prev) => (prev ? { ...prev, ...res.data } : res.data));
     } finally {
       setUpdating(false);
     }

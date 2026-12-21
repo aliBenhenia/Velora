@@ -3,8 +3,7 @@
 import type { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
 
-const JWT_SECRET = process.env.JWT_SECRET || 'secret';
-const REFRESH_TOKEN_SECRET = process.env.REFRESH_TOKEN_SECRET || 'refresh_secret';
+import { JWT_SECRET, REFRESH_TOKEN_SECRET } from '../config/env.js';
 
 function createJWToken(details: any) {
   const token = jwt.sign(
@@ -22,7 +21,7 @@ function createJWToken(details: any) {
 
 const decodeToken = (token: string) => {
   try {
-    return jwt.verify(token, JWT_SECRET);
+    return jwt.verify(token, JWT_SECRET, { algorithms: ['HS256'] });
   } catch (err) {
     return null;
   }
@@ -59,7 +58,7 @@ const createRefreshToken = (details: any) => {
 
 const verifyRefreshToken = (token: string) => {
   try {
-    return jwt.verify(token, REFRESH_TOKEN_SECRET);
+    return jwt.verify(token, REFRESH_TOKEN_SECRET, { algorithms: ['HS256'] });
   } catch (err) {
     return null;
   }
@@ -73,7 +72,8 @@ const verifyAndDecodeToken = (req: any, res: Response, next: NextFunction) => {
 
   const userData = decodeToken(token);
   if (!userData) {
-    return res.status(403).json({ error: 'Invalid or Expired token' });
+    // 401, so that the client refreshes its session instead of failing
+    return res.status(401).json({ error: 'Invalid or Expired token' });
   }
 
   req.user = userData;

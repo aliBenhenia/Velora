@@ -2,6 +2,13 @@ import { UserTags, Photos, Likes } from '../../database/entities/index.js';
 import { Profiles } from '../../database/entities/profiles.entity.js';
 import { User } from '../../database/entities/users.entity.js';
 import { Raw } from '../../database/raw.js';
+import { ONLINE_WINDOW } from '../config/realtime.js';
+
+// Members see each other's area (about 10 km), never the exact position.
+const AREA = [new Raw('ROUND(p.latitude, 1) AS latitude'), new Raw('ROUND(p.longitude, 1) AS longitude')];
+const IS_ONLINE = new Raw(
+  `EXISTS(SELECT 1 FROM ws_presence w WHERE w.user_id = u.id AND w.last_seen > NOW() - ${ONLINE_WINDOW}) AS is_online`
+);
 
 // -- Interfaces for TypeScript type safety============
 
@@ -14,6 +21,8 @@ interface SuggestionFilters {
   sortBy: string;
   limit?: number;
   offset?: number;
+  city?: string;
+  tags?: string[];
 }
 
 interface SuggestionResult {
@@ -90,12 +99,13 @@ export const searchSuggestions = async (
   const usersResult = await User.select(['u.id',
     'u.username', 'u.first_name', 'u.last_name', 'p.gender', 'p.sexual_preference',
     'p.biography', 'p.fame_rating', 'p.city', 'p.country',
-    'p.is_online', 'p.last_seen', 'p.latitude', 'p.longitude',
-    new Raw(` ROUND( 6371 * acos(
-      cos(radians(${userLat})) * cos(radians(p.latitude)) * 
-      cos(radians(p.longitude) - radians(${userLon})) + 
-      sin(radians(${userLat})) * sin(radians(p.latitude)))
-    ) as distance`),
+    IS_ONLINE, 'p.last_seen', ...AREA, 'u.is_demo',
+    // LEAST/GREATEST: rounding can push the value just past 1, where acos() fails.
+    new Raw(` ROUND( 6371 * acos(LEAST(1, GREATEST(-1,
+      cos(radians(${Number(userLat)})) * cos(radians(p.latitude)) *
+      cos(radians(p.longitude) - radians(${Number(userLon)})) +
+      sin(radians(${Number(userLat)})) * sin(radians(p.latitude))))))
+     as distance`),
     new Raw(`EXTRACT(YEAR FROM AGE(p.birth_date)) as age`),
   ])
     .from('users u')
@@ -110,19 +120,14 @@ export const searchSuggestions = async (
     .run();
 
   let users = usersResult.rows as any[];
-
-  console.log('Users:', userId, users);
-
-  console.log('Users after block filtering:', users.length);
   // 2. Filter out already liked users
   users = users.filter(u => !likedUserIds.has(u.id));
-
-  console.log('Users after like filtering:', users.length);
   // 3. Distance filter
-  const maxDist = parseInt(filters.maxDistance as any) || 500;
-  users = users.filter(u => u.distance <= maxDist);
-
-  console.log('Users after distance filtering:', users.length);
+  const maxDist = Number.isFinite(filters.maxDistance) ? filters.maxDistance : 500;
+  // Demo profiles are shown wherever the visitor is, with their real distance.
+  users = users.filter(u => u.is_demo || Number(u.distance) <= maxDist);
+  const city = filters.city?.toLowerCase();
+  if (city) users = users.filter(u => `${u.city ?? ''} ${u.country ?? ''}`.toLowerCase().includes(city));
   // 4. Gender and preference filtering
   users = users.filter(u => {
     // Current user preference check
@@ -135,16 +140,11 @@ export const searchSuggestions = async (
 
     return true;
   });
-
-  console.log('Users after gender and preference filtering:', users.length);
   // 5. Age and Fame filtering
   if (filters.minAge) users = users.filter(u => parseInt(u.age) >= (filters.minAge || 0));
   if (filters.maxAge) users = users.filter(u => parseInt(u.age) <= (filters.maxAge || 1000));
-  console.log('Users after age filtering:', users.length, filters.minAge, filters.maxAge);
-  if (filters.minFame) users = users.filter(u => u.fame_rating >= (filters.minFame || 0));
-  if (filters.maxFame) users = users.filter(u => u.fame_rating <= (filters.maxFame || 5));
-
-  console.log('Users after fame filtering:', users.length);
+  if (filters.minFame) users = users.filter(u => Number(u.fame_rating) >= (filters.minFame || 0));
+  if (filters.maxFame !== undefined) users = users.filter(u => Number(u.fame_rating) <= filters.maxFame!);
   // 6. Batch fetch tags and photos``
   const candidateIds = users.map(u => u.id);
   if (candidateIds.length > 0) {
@@ -178,6 +178,10 @@ export const searchSuggestions = async (
       u.they_liked_us = theyLikedUsIds.has(u.id);
     });
 
+    if (filters.tags?.length) {
+      users = users.filter(u => filters.tags!.every(tag => u.tags.some((t: any) => t.name.toLowerCase() === tag)));
+    }
+
     // 7. Filter out users without profile picture
     users = users.filter(u => u.photos.some((p: any) => p.is_profile_picture));
   }
@@ -185,7 +189,7 @@ export const searchSuggestions = async (
   // 8. Sorting
   // Re-implement sorting in memory based on sortBy logic
   if (filters.sortBy == 'fame') {
-    users.sort((a, b) => b.fame_rating - a.fame_rating || a.distance - b.distance);
+    users.sort((a, b) => Number(b.fame_rating) - Number(a.fame_rating) || a.distance - b.distance);
   } else if (filters.sortBy == 'age') {
     users.sort((a, b) => a.age - b.age || a.distance - b.distance);
   } else if (filters.sortBy == 'tags') {
@@ -232,9 +236,8 @@ export const getAllMatches = async (data: any) => {
     'p.country',
     'p.fame_rating',
     'p.last_seen',
-    'p.is_online',
-    'p.latitude',
-    'p.longitude',
+    IS_ONLINE,
+    ...AREA,
     new Raw(`EXTRACT(YEAR FROM AGE(p.birth_date)) as age`),
   ])
     .from('users u')
@@ -373,10 +376,9 @@ export const getUserLikes = async (userId: number, options: { limit?: number; of
     'p.country',
     'p.fame_rating',
     'p.last_seen',
-    'p.is_online',
+    IS_ONLINE,
     new Raw(`EXTRACT(YEAR FROM AGE(p.birth_date)) as age`),
-    'p.latitude',
-    'p.longitude',
+    ...AREA,
   ])
     .from('users u')
     .join('INNER', 'profiles p', 'u.id = p.user_id')

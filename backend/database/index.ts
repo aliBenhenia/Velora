@@ -1,8 +1,8 @@
 import * as entities from "./entities/index.js";
 import { pool } from "../src/config/config.js";
-import { seedDemoProfiles } from "./demo.js";
+import { seedDemoProfiles, removeUsers } from "./demo.js";
 
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 2;
 
 const currentVersion = async (): Promise<number> => {
   const { rows } = await pool.query("SELECT to_regclass('public.schema_meta') AS meta");
@@ -66,6 +66,9 @@ export async function initDB() {
       );
       CREATE INDEX IF NOT EXISTS ws_presence_user ON ws_presence (user_id);
     `);
+
+    // Accounts the owner asked to remove.
+    await removeUsers("username = ANY($1)", [["ayalim"]]);
 
     if (process.env.DEMO_PROFILES !== "false") await seedDemoProfiles();
 
